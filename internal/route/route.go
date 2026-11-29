@@ -74,20 +74,6 @@ func Check(st model.State, q Query) Decision {
 				Reason:   "адрес в инфра-подсети " + subnet + " → freedom infra (приоритет над правилами и блокировкой приватных)"}
 		}
 	}
-	// Системное правило выхода клиентской сети: inbound.egress рендерится в
-	// routing Xray выше пользовательских правил. Личный client.egress (по
-	// source-адресу) в dry-run не выражается — в ответе это оговорено.
-	if q.Inbound != "" && q.Node != "" {
-		if tags := st.ValidTags(q.Node); len(tags) > 0 {
-			for _, in := range st.Inbounds {
-				if in.Enabled && in.NodeID == q.Node && in.Tag == q.Inbound && in.Egress != "" && tags[in.Egress] {
-					return Decision{Matched: true, RuleNum: 0, RuleName: "выход сети " + in.Tag,
-						Outbound: in.Egress,
-						Reason:   "inbound " + in.Tag + " → " + in.Egress + " (выше правил; личный выход клиента может переопределить)"}
-				}
-			}
-		}
-	}
 	var unc []Uncertain
 	num := 0
 	for _, r := range st.Routes {
@@ -110,6 +96,28 @@ func Check(st model.State, q Query) Decision {
 		}
 		return Decision{Matched: true, RuleNum: num, RuleName: r.Name,
 			Outbound: r.Outbound, Reason: why, Uncertain: unc}
+	}
+	// Как и в Xray, сохранённые выходы действуют после явных правил.
+	if q.Inbound != "" && q.Node != "" {
+		tags := st.ValidTags(q.Node)
+		for _, in := range st.Inbounds {
+			if !in.Enabled || in.NodeID != q.Node || in.Tag != q.Inbound {
+				continue
+			}
+			if in.Kind == model.InboundWireGuard && q.User != "" {
+				for _, c := range st.Clients {
+					if _, ok := c.WireGuard[in.ID]; ok && c.Email == q.User &&
+						c.Enabled && !c.Expired() && tags[c.Egress] {
+						return Decision{Matched: true, RuleName: "личный выход " + q.User,
+							Outbound: c.Egress, Reason: "нет совпадения в списке маршрутов", Uncertain: unc}
+					}
+				}
+			}
+			if tags[in.Egress] {
+				return Decision{Matched: true, RuleName: "выход сети " + in.Tag,
+					Outbound: in.Egress, Reason: "нет совпадения в списке маршрутов", Uncertain: unc}
+			}
+		}
 	}
 	return Decision{Matched: false, Outbound: model.TagDirect,
 		Reason: "ни одно правило не совпало → сработает заглушка direct", Uncertain: unc}

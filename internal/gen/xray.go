@@ -507,41 +507,6 @@ func buildRules(st model.State, nodeID string) ([]any, error) {
 			"type": "field", "ip": []string{subnet}, "outboundTag": model.TagInfra,
 		})
 	}
-	// Личные выходы клиентов: у WireGuard-пира нет xray-пользователя, поэтому
-	// правило матчит адрес источника (allowedIPs пира). Стоит выше общих правил,
-	// но ниже infra: инфра-подсеть всегда имеет приоритет (§5 ТЗ).
-	if tags := st.ValidTags(nodeID); len(tags) > 0 {
-		for _, c := range st.Clients {
-			if !c.Enabled || c.Expired() || c.Egress == "" || !tags[c.Egress] {
-				continue
-			}
-			for _, in := range st.Inbounds {
-				if in.NodeID != nodeID || !in.Enabled || in.Kind != model.InboundWireGuard {
-					continue
-				}
-				peer, ok := c.WireGuard[in.ID]
-				if !ok || peer.Address == "" {
-					continue
-				}
-				rules = append(rules, map[string]any{
-					"type": "field", "source": []string{peer.Address}, "outboundTag": c.Egress,
-				})
-			}
-		}
-	}
-	// Выход клиентской сети (карточка «Маршруты» → inbound.egress): трафик
-	// инбаунда целиком, если клиент не переопределил выход лично. Раньше это
-	// применял ядерный wgc-интерфейс; теперь — inboundTag в routing Xray.
-	if tags := st.ValidTags(nodeID); len(tags) > 0 {
-		for _, in := range st.Inbounds {
-			if !in.Enabled || in.NodeID != nodeID || in.Egress == "" || !tags[in.Egress] {
-				continue
-			}
-			rules = append(rules, map[string]any{
-				"type": "field", "inboundTag": []string{in.Tag}, "outboundTag": in.Egress,
-			})
-		}
-	}
 	catchAll := false
 	for _, r := range st.Routes {
 		if !r.Enabled || (r.NodeID != "" && r.NodeID != nodeID) {
@@ -593,6 +558,37 @@ func buildRules(st model.State, nodeID string) ([]any, error) {
 			catchAll = true
 		}
 		rules = append(rules, rule)
+	}
+	// Сохранённые выходы клиентов и инбаундов используются только при
+	// отсутствии совпадения в явном списке маршрутов.
+	if tags := st.ValidTags(nodeID); len(tags) > 0 {
+		for _, c := range st.Clients {
+			if !c.Enabled || c.Expired() || c.Egress == "" || !tags[c.Egress] {
+				continue
+			}
+			for _, in := range st.Inbounds {
+				if in.NodeID != nodeID || !in.Enabled || in.Kind != model.InboundWireGuard {
+					continue
+				}
+				peer, ok := c.WireGuard[in.ID]
+				if !ok || peer.Address == "" {
+					continue
+				}
+				rules = append(rules, map[string]any{
+					"type": "field", "source": []string{peer.Address}, "outboundTag": c.Egress,
+				})
+			}
+		}
+	}
+	if tags := st.ValidTags(nodeID); len(tags) > 0 {
+		for _, in := range st.Inbounds {
+			if !in.Enabled || in.NodeID != nodeID || in.Egress == "" || !tags[in.Egress] {
+				continue
+			}
+			rules = append(rules, map[string]any{
+				"type": "field", "inboundTag": []string{in.Tag}, "outboundTag": in.Egress,
+			})
+		}
 	}
 	if !catchAll {
 		rules = append(rules, map[string]any{

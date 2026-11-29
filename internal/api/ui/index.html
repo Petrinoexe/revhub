@@ -380,87 +380,12 @@ async function runTunnelPing(id){
 
 function keyOf(r,i){ return r.id || ('i'+i); }
 
-// Панель выхода клиентских сетей. Живёт во вкладке «Маршруты»: настройка
-// выхода — это маршрутизация, а не свойство инбаунда. В инбаунде остаются
-// только его собственные параметры (подсеть, порт, DNS).
-function egressPanelHTML(){
-  const wgs = (ST.inbounds||[]).map((r,i)=>({r,i})).filter(x=>x.r.kind==='wireguard');
-  let html = `<div class="card" style="margin-bottom:14px">
-    <div class="hd"><span class="idx">⇥</span>
-      <span class="ttl">выход клиентских сетей</span>
-      <span class="sum">куда выпускать трафик клиентов WireGuard</span></div>
-    <div class="body">`;
-  if(!wgs.length){
-    html += `<div class="hint">WireGuard-инбаундов нет. Добавьте инбаунд вида «wireguard» во вкладке «Инбаунды» —
-      у него будет своя подсеть клиентов, а выход настроите здесь.</div></div></div>`;
-    return html;
-  }
-  html += `<div class="hint">Клиентская сеть и туннель — две разные подсети: клиенты получают адреса из своей,
-    туннель занимает свою (обычно /30). «Через туннель» — трафик уходит на выходной узел, там NAT'ится
-    и выходит в интернет; «напрямую» — NAT'ится на этом же узле.</div>`;
-  for(const {r,i} of wgs){
-    const wg = r.wireguard || {};
-    const node = nodeLabel(r.node_id);
-    const cur = r.egress || '';
-    const tuns = (ST.tunnels||[]).filter(t=>t.enabled && t.kind!=='vless' && t.from_node_id===r.node_id);
-    const opts = [`<option value="" ${cur===''?'selected':''}>по правилам маршрутизации</option>`,
-      `<option value="direct" ${cur==='direct'?'selected':''}>напрямую через ${esc(node)} (NAT этого узла)</option>`]
-      .concat(tuns.map(t=>`<option value="tun:${esc(t.name)}" ${cur==='tun:'+t.name?'selected':''}>через туннель «${esc(t.name)}» → ${esc(nodeLabel(t.to_node_id))} · ${esc(t.subnet||'')}</option>`));
-    const known = cur==='' || cur==='direct' || tuns.some(t=>'tun:'+t.name===cur);
-    if(!known) opts.unshift(`<option selected value="${esc(cur)}">${esc(cur)} — такого туннеля нет</option>`);
-    html += `<div class="grid" style="margin:8px 0">
-      <div class="f"><label>сеть клиентов</label>
-        <div>${esc(r.tag || r.id)} · ${esc(wg.subnet || '10.88.0.0/24')} · ${esc(node)}${r.enabled?'':' · выключен'}</div></div>
-      <div class="f wide"><label>выход</label>
-        <select onchange="setEgress(${i},this.value)">${opts.join('')}</select></div>
-    </div>`;
-    // Личные выходы пиров: маршрут по конкретному клиенту важнее выхода сети.
-    const members = (ST.clients||[]).map((c,ci)=>({c,ci}))
-      .filter(x=>x.c.enabled && (x.c.inbounds||[]).includes(r.id));
-    if(members.length){
-      html += `<div class="hint" style="margin-top:6px">личные выходы пиров — важнее выхода всей сети:</div>`;
-      for(const {c,ci} of members){
-        const ce = c.egress || '';
-        const copts = [`<option value="" ${ce===''?'selected':''}>как у сети</option>`,
-                       `<option value="direct" ${ce==='direct'?'selected':''}>напрямую</option>`]
-          .concat(tuns.map(t=>`<option value="tun:${esc(t.name)}" ${ce==='tun:'+t.name?'selected':''}>через «${esc(t.name)}»</option>`));
-        html += `<div class="grid" style="margin:4px 0">
-          <div class="f"><label>${esc(c.email)}</label></div>
-          <div class="f wide"><select onchange="setClientEgress(${ci},this.value)">${copts.join('')}</select></div>
-        </div>`;
-      }
-    }
-    if(!known) html += `<div class="hint">⚠ туннель «${esc(cur.slice(4))}» не найден на узле ${esc(node)} — маршрут не соберётся, выберите другой выход.</div>`;
-    const t = tuns.find(x=>'tun:'+x.name===cur);
-    // Без NAT на выходном узле пакеты уходят в интернет с адресом 10.88.0.x и
-    // не возвращаются: снаружи это «в туннель не идёт», хотя маршрут есть.
-    if(t && !t.forward_policy) html += `<div class="hint">⚠ у туннеля «${esc(t.name)}» выключен «NAT на выходном узле» — трафик уйдёт в интернет с приватным адресом и не вернётся. Включите его в карточке туннеля.</div>`;
-    if(cur!=='direct' && tuns.length && !r.enabled) html += `<div class="hint">инбаунд выключен — маршрут не применяется.</div>`;
-    if(cur==='direct' && !tuns.length && (ST.tunnels||[]).length) html += `<div class="hint">на этом узле нет включённого туннеля, начинающегося здесь;
-      чтобы выпускать клиентов через выходной узел, создайте туннель с началом на ${esc(node)}.</div>`;
-  }
-  html += `</div></div>`;
-  return html;
-}
-
-function setEgress(i, v){
-  if(ST.inbounds && ST.inbounds[i]) ST.inbounds[i].egress = v;
-  render();
-}
-
-function setClientEgress(i, v){
-  const c = ST.clients && ST.clients[i];
-  if(!c) return;
-  if(v) c.egress = v; else delete c.egress;
-  render();
-}
-
 function renderList(v){
   const rows = ST[TAB]||[];
   let html = `<div class="row"><button class="b" onclick="addRow('${TAB}')">+ добавить</button>
     <span class="mut">${hintFor(TAB)}</span></div>`;
   if(TAB==='nodes') html += wizardHTML();
-  if(TAB==='routes') html += egressPanelHTML() + '<div class="hint">Маршруты проверяются сверху вниз. Для разделения по России добавьте geoip:ru-blocked → туннель, затем geoip:ru → direct, затем правило без условий → туннель. Для WireGuard выберите «по правилам маршрутизации» и оставьте у клиента «как у сети».</div>';
+  if(TAB==='routes') html += '<div class="hint">Для интернет-трафика срабатывает первое подходящее правило сверху. Для разделения по России добавьте geoip:ru-blocked → туннель, затем geoip:ru → direct, затем правило без условий → туннель.</div>';
   if(!rows.length) html += '<div class="mut">пока пусто</div>';
   rows.forEach((r,i)=>{
     const key = keyOf(r,i), open = OPEN.has(key);

@@ -114,8 +114,7 @@ func TestNoDNSWithoutKernelInterface(t *testing.T) {
 	}
 }
 
-// Выход клиентской сети живёт в inbound.egress и рендерится системным
-// правилом по inboundTag выше пользовательских маршрутов.
+// Сохранённый выход клиентской сети действует перед системным direct.
 func TestInboundEgressRuleByTag(t *testing.T) {
 	st := wireguardUserState()
 	in := &st.Inbounds[len(st.Inbounds)-1]
@@ -185,5 +184,36 @@ func TestClientEgressRuleBySource(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("нет правила source=%s → tun:eu: %v", addr, rules)
+	}
+}
+
+func TestExplicitRoutesPrecedeSavedClientEgress(t *testing.T) {
+	st := wireguardUserState()
+	in := &st.Inbounds[len(st.Inbounds)-1]
+	in.Egress = "tun:eu"
+	st.Clients[0].Egress = "tun:eu"
+	st.Routes = []model.Rule{
+		{Enabled: true, IP: []string{"192.0.2.4/32"}, Outbound: model.TagDirect},
+		{Enabled: true, Outbound: model.TagBlock},
+	}
+	rules := rulesOf(t, st, "hub")
+	direct, catchAll, peer, network := -1, -1, -1, -1
+	for i, rule := range rules {
+		r := rule.(map[string]any)
+		if _, ok := r["ip"]; ok && r["outboundTag"] == model.TagDirect {
+			direct = i
+		}
+		if r["outboundTag"] == model.TagBlock {
+			catchAll = i
+		}
+		if _, ok := r["source"]; ok && r["outboundTag"] == "tun:eu" {
+			peer = i
+		}
+		if _, ok := r["inboundTag"]; ok && r["outboundTag"] == "tun:eu" {
+			network = i
+		}
+	}
+	if direct < 0 || !(direct < catchAll && catchAll < peer && peer < network) {
+		t.Fatalf("rules must be explicit IP, catch-all, saved client, saved inbound: %v", rules)
 	}
 }

@@ -8,11 +8,18 @@ import (
 
 func TestInboundEgressDecision(t *testing.T) {
 	st := model.Demo()
-	in := st.Inbounds[0]
+	in := &st.Inbounds[0]
 	in.Egress = "tun:eu"
-	d := Check(st, Query{Node: "hub", Inbound: in.Tag, Domain: "example.com", Network: "tcp"})
-	if !d.Matched || d.Outbound != "tun:eu" {
-		t.Fatalf("inbound.egress должен дать tun:eu, получено %+v", d)
+	st.Routes = []model.Rule{
+		{Enabled: true, IP: []string{"192.0.2.4/32"}, Outbound: model.TagDirect},
+	}
+	q := Query{Node: "hub", Inbound: in.Tag, IP: "192.0.2.4", Network: "tcp"}
+	if d := Check(st, q); d.RuleNum != 1 || d.Outbound != model.TagDirect {
+		t.Fatalf("явное IP-правило должно иметь приоритет: %+v", d)
+	}
+	q.IP = "192.0.2.5"
+	if d := Check(st, q); !d.Matched || d.RuleNum != 0 || d.Outbound != "tun:eu" {
+		t.Fatalf("сохранённый выход должен сработать при отсутствии явного маршрута: %+v", d)
 	}
 }
 
