@@ -361,7 +361,7 @@ func RunWith(open Open, t sshx.Target, p Plan, logf func(string)) (*Result, erro
 	}
 
 	if err := step("применение", func() (string, error) {
-		out, err := cli.Run("cd " + p.RemoteDir + " && bash apply.sh")
+		out, err := cli.Run("cd " + p.RemoteDir + " && timeout --kill-after=5s 2m bash apply.sh")
 		if err != nil {
 			return strings.TrimSpace(out), err
 		}

@@ -31,3 +31,14 @@ func TestRouteRequiresInboundAndOutboundOnSameNode(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestValidateRejectsGeoCategoryInWrongRouteField(t *testing.T) {
+	st := Demo()
+	st.Routes[0].Domain = []string{"geoip:ru"}
+	st.Routes[0].IP = []string{"geosite:category-ru"}
+	err := st.Validate()
+	if err == nil || !strings.Contains(err.Error(), "нужно указать в поле IP") ||
+		!strings.Contains(err.Error(), "нужно указать в поле доменов") {
+		t.Fatalf("неверные категории должны быть отклонены: %v", err)
+	}
+}

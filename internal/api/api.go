@@ -66,6 +66,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/preview", s.preview)
 	mux.HandleFunc("POST /api/render", s.render)
 	mux.HandleFunc("GET /api/route-check", s.routeCheck)
+	mux.HandleFunc("GET /api/route-categories", func(w http.ResponseWriter, r *http.Request) {
+		domains, ips := gen.GeoCategories()
+		writeJSON(w, http.StatusOK, map[string][]string{"domain": domains, "ip": ips})
+	})
 	mux.HandleFunc("GET /api/sub-link", s.subLink)
 	mux.HandleFunc("GET /api/clients/{client}/wg-conf/{inbound}", s.clientWGConfig)
 	mux.HandleFunc("GET /api/dns", s.dnsStatus)

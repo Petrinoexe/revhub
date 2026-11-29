@@ -319,6 +319,7 @@ func (s *Service) runHelper(nodeID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.CombinedOutput()
 	text := string(out)
 	if ctx.Err() == context.DeadlineExceeded {

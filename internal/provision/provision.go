@@ -362,6 +362,7 @@ func (s *Service) runExisting(st model.State, node model.Node, plan bootstrap.Pl
 		}, sshx.Target{
 			Addr: addr, User: node.SSHUser,
 			Password: sec.Password, KeyPEM: []byte(sec.PrivateKey), HostKey: node.HostKey,
+			Deadline: time.Now().Add(3 * time.Minute),
 		}, plan, nil)
 		last = res
 		via := "direct"

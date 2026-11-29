@@ -829,37 +829,47 @@ XRAY_CONFIG=${XRAY_CONFIG:-/usr/local/etc/xray/config.json}
 STATE_DIR=${STATE_DIR:-/etc/revhub}
 `)
 		fmt.Fprintf(&b, `
-if grep -Fq 'ext:%[1]s:' xray.json; then
+if grep -Fq '"XRAY_LOCATION_ASSET"' xray.json; then
   asset_dir=%[2]q
   install -d "$asset_dir"
   fetch_asset() (
     tmp=$(mktemp "$asset_dir/.geodata-XXXXXX")
     trap 'rm -f -- "$tmp"' EXIT
-    curl -fLsS --connect-timeout 10 --max-time 60 "$2" -o "$tmp"
-    test -s "$tmp"
+    echo "[revhub] загружаю базу $1"
+    if ! curl -fLsS --connect-timeout 5 --max-time 25 "$2" -o "$tmp" || [ ! -s "$tmp" ]; then
+      echo "[revhub] не удалось загрузить базу $1 с $2" >&2
+      exit 1
+    fi
     chmod 644 "$tmp"
     mv -fT -- "$tmp" "$asset_dir/$1"
   )
-  if [ ! -s "$asset_dir/%[1]s" ]; then
+  if grep -Fq 'ext:%[1]s:' xray.json && [ ! -s "$asset_dir/%[1]s" ]; then
     fetch_asset %[1]q 'https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geoip.dat'
   fi
   # Смена каталога ресурсов не должна скрывать базы, лежащие рядом с Xray.
   xray_dir=$(dirname "$(readlink -f "$(command -v "$XRAY_BIN")")")
   for name in geoip.dat geosite.dat; do
-    if [ ! -s "$asset_dir/$name" ] && [ -s "$xray_dir/$name" ]; then
-      install -m 644 "$xray_dir/$name" "$asset_dir/$name"
+    if [ -s "$asset_dir/$name" ]; then continue; fi
+    original_dir=${XRAY_LOCATION_ASSET:-$xray_dir}
+    if [ -s "$original_dir/$name" ]; then
+      install -m 644 "$original_dir/$name" "$asset_dir/$name"
     fi
   done
-  if grep -Fq '"geosite:' xray.json &&
-     [ ! -s "$asset_dir/geosite.dat" ] &&
-     [ ! -s /usr/local/share/xray/geosite.dat ] &&
-     [ ! -s /usr/share/xray/geosite.dat ] &&
-     [ ! -s /opt/share/xray/geosite.dat ]; then
+  has_asset() {
+    for dir in "$asset_dir" /usr/local/share/xray /usr/share/xray /opt/share/xray; do
+      if [ -s "$dir/$1" ]; then return 0; fi
+    done
+    return 1
+  }
+  if grep -Fq '"geosite:' xray.json && ! has_asset geosite.dat; then
     fetch_asset geosite.dat 'https://raw.githubusercontent.com/v2fly/domain-list-community/release/dlc.dat'
+  fi
+  if grep -E '"!?geoip:' xray.json | grep -Fvq 'geoip:private"' && ! has_asset geoip.dat; then
+    fetch_asset geoip.dat 'https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip.dat'
   fi
 fi
 `, ruGeoIPFile, xrayAssetDir)
-		b.WriteString(`"$XRAY_BIN" -test -c xray.json
+		b.WriteString(`timeout --kill-after=2s 15s "$XRAY_BIN" -test -c xray.json
 install -d "$(dirname "$XRAY_CONFIG")"
 install -d -m 750 "$STATE_DIR/last-good"
 had_config=0
@@ -878,12 +888,12 @@ fi
 cfg_group=$(stat -c %G "$STATE_DIR" 2>/dev/null || true)
 if [ -n "$cfg_group" ] && [ "$cfg_group" != root ]; then chgrp "$cfg_group" "$candidate" 2>/dev/null || true; fi
 mv -fT -- "$candidate" "$XRAY_CONFIG"
-if ! systemctl restart xray || ! sleep 1 || ! systemctl is-active --quiet xray; then
+if ! timeout --kill-after=2s 15s systemctl restart xray || ! sleep 1 || ! systemctl is-active --quiet xray; then
   echo "[revhub] Xray не запустился. Проверь journalctl -u xray" >&2
   if [ "$had_config" = 1 ]; then
     cp -a "$STATE_DIR/last-good/xray.json" "$candidate"
     mv -fT -- "$candidate" "$XRAY_CONFIG"
-    systemctl restart xray
+    timeout --kill-after=2s 15s systemctl restart xray
   else
     rm -f -- "$XRAY_CONFIG"
   fi

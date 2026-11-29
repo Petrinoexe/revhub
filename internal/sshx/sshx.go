@@ -25,6 +25,7 @@ type Target struct {
 	Passphrase string
 	HostKey    string // ожидаемый отпечаток base64(sha256(key)); пусто = TOFU
 	Timeout    time.Duration
+	Deadline   time.Time // крайний срок всей SSH-сессии
 }
 
 // HostKeyMismatch — сервер ответил другим ключом, чем мы записали при первой
@@ -78,9 +79,8 @@ func Dial(t Target) (*Client, error) {
 
 	var gotKey string
 	cfg := &ssh.ClientConfig{
-		User:    t.User,
-		Auth:    auths,
-		Timeout: t.Timeout,
+		User: t.User,
+		Auth: auths,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			sum := sha256.Sum256(key.Marshal())
 			gotKey = base64.StdEncoding.EncodeToString(sum[:])
@@ -91,8 +91,22 @@ func Dial(t Target) (*Client, error) {
 		},
 	}
 	start := time.Now()
-	c, err := ssh.Dial("tcp", t.Addr, cfg)
+	dialDeadline := start.Add(t.Timeout)
+	if !t.Deadline.IsZero() && t.Deadline.Before(dialDeadline) {
+		dialDeadline = t.Deadline
+	}
+	dialer := net.Dialer{Deadline: dialDeadline}
+	socket, err := dialer.Dial("tcp", t.Addr)
 	if err != nil {
+		return nil, err
+	}
+	if err := socket.SetDeadline(dialDeadline); err != nil {
+		socket.Close()
+		return nil, err
+	}
+	conn, channels, reqs, err := ssh.NewClientConn(socket, t.Addr, cfg)
+	if err != nil {
+		socket.Close()
 		// ssh.Dial заворачивает ошибку хендшейка: разворачиваем свой тип, чтобы
 		// вызывающий код мог отличить подмену ключа от сетевой ошибки.
 		var mism *HostKeyMismatch
@@ -101,6 +115,11 @@ func Dial(t Target) (*Client, error) {
 		}
 		return nil, err
 	}
+	if err := socket.SetDeadline(t.Deadline); err != nil {
+		socket.Close()
+		return nil, err
+	}
+	c := ssh.NewClient(conn, channels, reqs)
 	return &Client{c: c, hostKey: gotKey, Addr: t.Addr, DialedAt: time.Since(start)}, nil
 }
 

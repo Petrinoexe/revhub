@@ -135,8 +135,8 @@ const SCHEMA = {
     {k:'node_id', l:'Узел (пусто = все)', ref:'nodes'}, {k:'outbound', l:'Исходящий', outbound:true},
     {k:'user', l:'Пользователи', multi:'users', wide:true},
     {k:'inbound', l:'Входящие инбаунды', multi:'route-inbounds', wide:true},
-    {k:'domain', l:'Домены: full: / domain: / regexp: / geosite:', lines:true, wide:true},
-    {k:'ip', l:'IP / CIDR / geoip:ru / geoip:ru-blocked', lines:true, wide:true},
+    {k:'domain', l:'Домены', category:true, lines:true, wide:true},
+    {k:'ip', l:'Адреса IP и CIDR', category:true, lines:true, wide:true},
     {k:'port', l:'Порты (80,443,1000-2000)'},
     {k:'network', l:'Сеть', sel:['','tcp','udp','tcp,udp']}
   ]
@@ -163,6 +163,8 @@ const GROUPS = {
 };
 
 let ST = null, TAB = 'nodes', TOAST = '', TOASTERR = false, APPLY = null;
+let routeCategories;
+let applyPoll;
 let LOCAL_NODE = '', PANEL_TLS = false;
 const OPEN = new Set();   // ключи раскрытых карточек
 
@@ -197,7 +199,7 @@ async function save(){
   try{
     ST = await api('/api/state',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(ST)});
     toast('Сохранено, применяю на узлы…');
-  }catch(e){ toast('Не сохранилось:\n'+e.message, true); }
+  }catch(e){ toast('Не сохранилось:\n'+e.message, true); return; }
   render();
   waitApply();
 }
@@ -242,6 +244,13 @@ function render(){
   if(TAB==='dns') return renderDNS(v);
   if(TAB==='infra') return renderInfra(v);
   if(TAB==='panel') return renderPanel(v);
+  if(TAB==='routes' && !routeCategories){
+    routeCategories = {domain:[], ip:[]};
+    api('/api/route-categories').then(j=>{
+      routeCategories = j;
+      if(TAB==='routes') document.querySelectorAll('select[data-route-category]').forEach(fillRouteCategories);
+    }).catch(()=>{ routeCategories = null; });
+  }
   renderList(v);
 }
 
@@ -283,15 +292,31 @@ function showApplyReport(){
   d.showModal();
 }
 async function refreshApply(){
-  try{ APPLY = await api('/api/apply'); }catch(e){ return; }
+  try{ APPLY = await api('/api/apply', {signal:AbortSignal.timeout(8000)}); }catch(e){ return; }
   renderApplyBar();
+  if(APPLY.running) waitApply();
 }
-async function waitApply(){
-  for(let i=0;i<240;i++){
-    try{ APPLY = await api('/api/apply'); }catch(e){ return; }
-    renderApplyBar();
-    if(APPLY && !APPLY.running) break;
-    await new Promise(r=>setTimeout(r,700));
+function waitApply(){
+  if(!applyPoll) applyPoll = pollApply().finally(()=>{ applyPoll = null; });
+  return applyPoll;
+}
+async function pollApply(){
+  let failures = 0;
+  for(;;){
+    try{
+      APPLY = await api('/api/apply', {signal:AbortSignal.timeout(8000)});
+      failures = 0;
+      renderApplyBar();
+      if(!APPLY.running) break;
+    }catch(e){
+      if(++failures>=4){
+        const badge = document.getElementById('apply');
+        badge.textContent = 'статус недоступен · повторяю запрос';
+        badge.className = 'pill err';
+        failures = 0;
+      }
+    }
+    await new Promise(r=>setTimeout(r,1000));
   }
   const bad = ((APPLY&&APPLY.nodes)||[]).filter(n=>!n.ok && !n.skipped);
   if(bad.length){
@@ -604,10 +629,34 @@ function cell(tab,i,r,f){
         onchange="toggleMember('${tab}',${i},'${f.k}',this.value,this.checked)"> ${esc(label)}</label>`;
     }).join('') + '</div>';
   }
+  if(f.category){
+    const placeholder = f.k==='domain' ? 'domain:example.ru или full:example.ru' : '192.0.2.0/24';
+    return `<select data-route-category="${f.k}" aria-label="Добавить категорию ${f.k==='domain'?'GeoSite':'GeoIP'}"
+      onchange="addRouteCategory(${i},'${f.k}',this)">${routeCategoryOptions(f.k)}</select>
+      <textarea ${on} placeholder="${placeholder}">${esc((val||[]).join('\n'))}</textarea>`;
+  }
   if(f.lines) return `<textarea ${on}>${esc((val||[]).join('\n'))}</textarea>`;
   return `<input value="${esc(val)}" ${f.num?'type="number"':''} ${on}>`;
 }
 
+function routeCategoryOptions(key){
+  const label = key==='domain' ? 'GeoSite' : 'GeoIP';
+  return '<option value="">Добавить категорию '+label+'</option>' +
+    (routeCategories?.[key]||[]).map(tag=>`<option value="${esc(tag)}">${esc(tag.slice(tag.indexOf(':')+1))}</option>`).join('');
+}
+function fillRouteCategories(select){
+  select.innerHTML = routeCategoryOptions(select.dataset.routeCategory);
+}
+function addRouteCategory(i,key,select){
+  const input = select.nextElementSibling;
+  const tag = select.value;
+  const values = input.value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
+  if(tag && !values.includes(tag)){
+    input.value = [...values,tag].join('\n');
+    edit('routes',i,key,input);
+  }
+  select.value = '';
+}
 function edit(tab,i,key,el){
   let v;
   if(el.type==='checkbox') v = el.checked;

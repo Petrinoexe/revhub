@@ -20,7 +20,7 @@ func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
 		return nil, fmt.Errorf("узел %q не найден", nodeID)
 	}
 
-	ipRouting, ruGeoIP := ipRouteOptions(st, nodeID)
+	ipRouting, geoAssets := ipRouteOptions(st, nodeID)
 	inbounds := []any{apiInbound()}
 	var tunnelInbounds []any
 
@@ -163,7 +163,7 @@ func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
 		}
 	}
 
-	if ruGeoIP {
+	if geoAssets {
 		cfg["env"] = map[string]string{"XRAY_LOCATION_ASSET": xrayAssetDir}
 	}
 
@@ -611,7 +611,7 @@ func geoIPRule(ip string) string {
 	return ip
 }
 
-func ipRouteOptions(st model.State, nodeID string) (resolveIP, ruGeoIP bool) {
+func ipRouteOptions(st model.State, nodeID string) (resolveIP, geoAssets bool) {
 	tags := st.ValidTags(nodeID)
 	for _, r := range st.Routes {
 		if !r.Enabled || (r.NodeID != "" && r.NodeID != nodeID) || !tags[r.Outbound] {
@@ -619,8 +619,14 @@ func ipRouteOptions(st model.State, nodeID string) (resolveIP, ruGeoIP bool) {
 		}
 		for _, ip := range r.IP {
 			resolveIP = true
-			if geoIPRule(ip) != ip {
-				ruGeoIP = true
+			tag := strings.TrimPrefix(ip, "!")
+			if strings.HasPrefix(tag, "geoip:") && tag != "geoip:private" {
+				geoAssets = true
+			}
+		}
+		for _, domain := range r.Domain {
+			if strings.HasPrefix(domain, "geosite:") {
+				geoAssets = true
 			}
 		}
 	}

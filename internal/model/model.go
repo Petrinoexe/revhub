@@ -803,6 +803,20 @@ func (s State) Validate() error {
 			add("правило #%d %s: на узле %s нет исходящего %q", i+1, r.Name, r.NodeID, r.Outbound)
 		}
 		if r.Enabled {
+			for _, value := range r.Domain {
+				value = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(value), "!"))
+				if strings.HasPrefix(value, "geoip:") || strings.HasPrefix(value, "ext-ip:") {
+					add("правило #%d %s: %q нужно указать в поле IP", i+1, r.Name, value)
+				}
+			}
+			for _, value := range r.IP {
+				value = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(value), "!"))
+				if strings.HasPrefix(value, "geosite:") || strings.HasPrefix(value, "ext-domain:") {
+					add("правило #%d %s: %q нужно указать в поле доменов", i+1, r.Name, value)
+				}
+			}
+		}
+		if r.Enabled {
 			for _, tag := range r.Inbound {
 				found := false
 				for nodeID := range nodes {
