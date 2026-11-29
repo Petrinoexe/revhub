@@ -145,17 +145,21 @@ func match(r model.Rule, q Query) (ok, unknown bool, why string) {
 		parts = append(parts, "domain="+q.Domain)
 	}
 	if len(r.IP) > 0 {
-		if q.IP == "" {
+		switch {
+		case q.IP != "":
+			m, unk := matchIP(r.IP, q.IP)
+			if !m && !unk {
+				return false, false, ""
+			}
+			if !m && unk {
+				unknownWhy = "ip:geoip"
+			}
+			parts = append(parts, "ip="+q.IP)
+		case q.Domain != "":
+			unknownWhy = "ip:резолвинг Xray"
+		default:
 			return false, false, ""
 		}
-		m, unk := matchIP(r.IP, q.IP)
-		if !m && !unk {
-			return false, false, ""
-		}
-		if !m && unk {
-			unknownWhy = "ip:geoip"
-		}
-		parts = append(parts, "ip="+q.IP)
 	}
 	if r.Port != "" {
 		if q.Port == "" || !matchPort(r.Port, q.Port) {
@@ -215,7 +219,7 @@ func matchIP(patterns []string, ip string) (matched, unknown bool) {
 	for _, p := range patterns {
 		p = strings.TrimSpace(p)
 		switch {
-		case strings.HasPrefix(p, "geoip:"):
+		case strings.HasPrefix(strings.TrimPrefix(p, "!"), "geoip:"), strings.HasPrefix(strings.TrimPrefix(p, "!"), "ext:"):
 			unknown = true
 		case strings.Contains(p, "/"):
 			if _, ipnet, err := net.ParseCIDR(p); err == nil && addr != nil && ipnet.Contains(addr) {

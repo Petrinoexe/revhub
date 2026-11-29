@@ -136,7 +136,7 @@ const SCHEMA = {
     {k:'user', l:'Пользователи', multi:'users', wide:true},
     {k:'inbound', l:'Входящие инбаунды', multi:'route-inbounds', wide:true},
     {k:'domain', l:'Домены: full: / domain: / regexp: / geosite:', lines:true, wide:true},
-    {k:'ip', l:'IP / CIDR / geoip:', lines:true, wide:true},
+    {k:'ip', l:'IP / CIDR / geoip:ru / geoip:ru-blocked', lines:true, wide:true},
     {k:'port', l:'Порты (80,443,1000-2000)'},
     {k:'network', l:'Сеть', sel:['','tcp','udp','tcp,udp']}
   ]
@@ -376,11 +376,12 @@ function egressPanelHTML(){
   for(const {r,i} of wgs){
     const wg = r.wireguard || {};
     const node = nodeLabel(r.node_id);
-    const cur = r.egress || 'direct';
+    const cur = r.egress || '';
     const tuns = (ST.tunnels||[]).filter(t=>t.enabled && t.kind!=='vless' && t.from_node_id===r.node_id);
-    const opts = [`<option value="direct" ${cur==='direct'?'selected':''}>напрямую через ${esc(node)} (NAT этого узла)</option>`]
+    const opts = [`<option value="" ${cur===''?'selected':''}>по правилам маршрутизации</option>`,
+      `<option value="direct" ${cur==='direct'?'selected':''}>напрямую через ${esc(node)} (NAT этого узла)</option>`]
       .concat(tuns.map(t=>`<option value="tun:${esc(t.name)}" ${cur==='tun:'+t.name?'selected':''}>через туннель «${esc(t.name)}» → ${esc(nodeLabel(t.to_node_id))} · ${esc(t.subnet||'')}</option>`));
-    const known = cur==='direct' || tuns.some(t=>'tun:'+t.name===cur);
+    const known = cur==='' || cur==='direct' || tuns.some(t=>'tun:'+t.name===cur);
     if(!known) opts.unshift(`<option selected value="${esc(cur)}">${esc(cur)} — такого туннеля нет</option>`);
     html += `<div class="grid" style="margin:8px 0">
       <div class="f"><label>сеть клиентов</label>
@@ -434,7 +435,7 @@ function renderList(v){
   let html = `<div class="row"><button class="b" onclick="addRow('${TAB}')">+ добавить</button>
     <span class="mut">${hintFor(TAB)}</span></div>`;
   if(TAB==='nodes') html += wizardHTML();
-  if(TAB==='routes') html += egressPanelHTML();
+  if(TAB==='routes') html += egressPanelHTML() + '<div class="hint">Маршруты проверяются сверху вниз. Для разделения по России добавьте geoip:ru-blocked → туннель, затем geoip:ru → direct, затем правило без условий → туннель. Для WireGuard выберите «по правилам маршрутизации» и оставьте у клиента «как у сети».</div>';
   if(!rows.length) html += '<div class="mut">пока пусто</div>';
   rows.forEach((r,i)=>{
     const key = keyOf(r,i), open = OPEN.has(key);

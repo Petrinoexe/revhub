@@ -11,6 +11,8 @@ import (
 )
 
 const apiTag = "api"
+const xrayAssetDir = "/usr/local/etc/xray"
+const ruGeoIPFile = "revhub-geoip.dat"
 
 // XrayConfig собирает конфиг xray для одного узла.
 func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
@@ -18,6 +20,7 @@ func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
 		return nil, fmt.Errorf("узел %q не найден", nodeID)
 	}
 
+	ipRouting, ruGeoIP := ipRouteOptions(st, nodeID)
 	inbounds := []any{apiInbound()}
 	var tunnelInbounds []any
 
@@ -107,6 +110,26 @@ func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
 			}
 		}
 	}
+	if ipRouting {
+		// Маршрутизатор и исходящий Freedom используют один DNS и его кэш.
+		for _, out := range outbounds {
+			ob := out.(map[string]any)
+			if ob["protocol"] != "freedom" || ob["tag"] == model.TagInfra || ob["tag"] == model.TagInfraDNS {
+				continue
+			}
+			stream, _ := ob["streamSettings"].(map[string]any)
+			if stream == nil {
+				stream = map[string]any{"sockopt": map[string]any{}}
+				ob["streamSettings"] = stream
+			}
+			stream["sockopt"].(map[string]any)["domainStrategy"] = "UseIP"
+		}
+		for _, in := range inbounds {
+			if sniffing, ok := in.(map[string]any)["sniffing"].(map[string]any); ok {
+				sniffing["routeOnly"] = true
+			}
+		}
+	}
 	inbounds = append(inbounds, tunnelInbounds...)
 
 	rules, err := buildRules(st, nodeID)
@@ -114,6 +137,11 @@ func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
 		return nil, err
 	}
 
+	domainStrategy := "AsIs"
+	if ipRouting {
+		// IPIfNonMatch пропустил бы GeoIP, если ниже есть catch-all.
+		domainStrategy = "IPOnDemand"
+	}
 	cfg := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"api": map[string]any{
@@ -127,12 +155,16 @@ func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
 		}},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
-		"routing":   map[string]any{"domainStrategy": "AsIs", "rules": rules},
+		"routing":   map[string]any{"domainStrategy": domainStrategy, "rules": rules},
 	}
 	if dnsAddress != "" {
 		cfg["dns"] = map[string]any{
 			"servers": []string{"tcp+local://" + hostPortJoin(dnsAddress, dnsPort)},
 		}
+	}
+
+	if ruGeoIP {
+		cfg["env"] = map[string]string{"XRAY_LOCATION_ASSET": xrayAssetDir}
 	}
 
 	return cfg, nil
@@ -539,7 +571,11 @@ func buildRules(st model.State, nodeID string) ([]any, error) {
 			conds++
 		}
 		if len(r.IP) > 0 {
-			rule["ip"] = r.IP
+			ips := make([]string, 0, len(r.IP))
+			for _, ip := range r.IP {
+				ips = append(ips, geoIPRule(ip))
+			}
+			rule["ip"] = ips
 			conds++
 		}
 		if r.Port != "" {
@@ -564,6 +600,31 @@ func buildRules(st model.State, nodeID string) ([]any, error) {
 		})
 	}
 	return rules, nil
+}
+
+// geoIPRule отделяет базу для России от штатной базы ядра.
+func geoIPRule(ip string) string {
+	tag := strings.TrimPrefix(ip, "!")
+	if tag == "geoip:ru" || tag == "geoip:ru-blocked" {
+		return strings.TrimSuffix(ip, tag) + "ext:" + ruGeoIPFile + ":" + strings.TrimPrefix(tag, "geoip:")
+	}
+	return ip
+}
+
+func ipRouteOptions(st model.State, nodeID string) (resolveIP, ruGeoIP bool) {
+	tags := st.ValidTags(nodeID)
+	for _, r := range st.Routes {
+		if !r.Enabled || (r.NodeID != "" && r.NodeID != nodeID) || !tags[r.Outbound] {
+			continue
+		}
+		for _, ip := range r.IP {
+			resolveIP = true
+			if geoIPRule(ip) != ip {
+				ruGeoIP = true
+			}
+		}
+	}
+	return
 }
 
 func findNode(st model.State, id string) (model.Node, bool) {

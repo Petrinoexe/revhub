@@ -827,7 +827,39 @@ done
 		b.WriteString(`XRAY_BIN=${XRAY_BIN:-xray}
 XRAY_CONFIG=${XRAY_CONFIG:-/usr/local/etc/xray/config.json}
 STATE_DIR=${STATE_DIR:-/etc/revhub}
-"$XRAY_BIN" -test -c xray.json
+`)
+		fmt.Fprintf(&b, `
+if grep -Fq 'ext:%[1]s:' xray.json; then
+  asset_dir=%[2]q
+  install -d "$asset_dir"
+  fetch_asset() (
+    tmp=$(mktemp "$asset_dir/.geodata-XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    curl -fLsS --connect-timeout 10 --max-time 60 "$2" -o "$tmp"
+    test -s "$tmp"
+    chmod 644 "$tmp"
+    mv -fT -- "$tmp" "$asset_dir/$1"
+  )
+  if [ ! -s "$asset_dir/%[1]s" ]; then
+    fetch_asset %[1]q 'https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geoip.dat'
+  fi
+  # Смена каталога ресурсов не должна скрывать базы, лежащие рядом с Xray.
+  xray_dir=$(dirname "$(readlink -f "$(command -v "$XRAY_BIN")")")
+  for name in geoip.dat geosite.dat; do
+    if [ ! -s "$asset_dir/$name" ] && [ -s "$xray_dir/$name" ]; then
+      install -m 644 "$xray_dir/$name" "$asset_dir/$name"
+    fi
+  done
+  if grep -Fq '"geosite:' xray.json &&
+     [ ! -s "$asset_dir/geosite.dat" ] &&
+     [ ! -s /usr/local/share/xray/geosite.dat ] &&
+     [ ! -s /usr/share/xray/geosite.dat ] &&
+     [ ! -s /opt/share/xray/geosite.dat ]; then
+    fetch_asset geosite.dat 'https://raw.githubusercontent.com/v2fly/domain-list-community/release/dlc.dat'
+  fi
+fi
+`, ruGeoIPFile, xrayAssetDir)
+		b.WriteString(`"$XRAY_BIN" -test -c xray.json
 install -d "$(dirname "$XRAY_CONFIG")"
 install -d -m 750 "$STATE_DIR/last-good"
 had_config=0

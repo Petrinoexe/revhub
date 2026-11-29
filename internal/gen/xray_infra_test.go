@@ -139,3 +139,34 @@ func TestExplicitInfraDNSUsesFreedomBeforePort53Redirect(t *testing.T) {
 		t.Fatalf("ordinary client DNS redirection rule is missing: %v", redirect)
 	}
 }
+
+func TestRussianGeoIPRulesResolveBeforeCatchAll(t *testing.T) {
+	st := xrayInfraState()
+	st.Routes = []model.Rule{
+		{Enabled: true, NodeID: "hub", IP: []string{"geoip:ru-blocked"}, Outbound: "tun:eu"},
+		{Enabled: true, NodeID: "hub", IP: []string{"geoip:ru"}, Outbound: model.TagDirect},
+		{Enabled: true, NodeID: "hub", Outbound: "tun:eu"},
+	}
+	cfg, err := XrayConfig(st, "hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routing := cfg["routing"].(map[string]any)
+	if routing["domainStrategy"] != "IPOnDemand" {
+		t.Fatal("GeoIP нужно сопоставлять с именем до общего маршрута")
+	}
+	rules := routing["rules"].([]any)
+	for i, want := range []string{"ext:revhub-geoip.dat:ru-blocked", "ext:revhub-geoip.dat:ru"} {
+		rule := rules[len(rules)-3+i].(map[string]any)
+		if rule["ip"].([]string)[0] != want || rule["outboundTag"] != st.Routes[i].Outbound {
+			t.Fatalf("неверный порядок GeoIP-правил: %v", rules)
+		}
+	}
+	exit, err := XrayConfig(st, "exit-eu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := exit["env"]; ok || exit["routing"].(map[string]any)["domainStrategy"] != "AsIs" {
+		t.Fatal("для другого узла не нужно включать GeoIP")
+	}
+}
