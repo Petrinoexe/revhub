@@ -41,6 +41,8 @@ func cmdMenu(args []string) {
   8) DNS-зона
   9) Проверить состояние
  10) Обновление из репозитория
+ 11) Последние логи
+ 12) Перезапустить панель
   0) Выход
 
 выбор: `)
@@ -81,6 +83,14 @@ func cmdMenu(args []string) {
 				if err := runUpdate(defaultUpdateOptions(), os.Stdout); err != nil {
 					fmt.Fprintf(os.Stderr, "\nобновление не удалось: %v\n", err)
 				}
+			}
+			pause(in)
+		case "11":
+			showMenuLogs()
+			pause(in)
+		case "12":
+			if confirm(in, "Перезапустить панель? Активные VPN-сессии не рвутся.") {
+				cmdRestart(nil)
 			}
 			pause(in)
 		case "0", "q", "quit", "exit":
@@ -261,6 +271,15 @@ func showMenuDNS() {
 		if b, err := os.ReadFile(f); err == nil {
 			fmt.Printf("\n--- %s ---\n%s", f, b)
 		}
+	}
+}
+
+func showMenuLogs() {
+	cmd := exec.Command("journalctl", "-u", "revhub", "-u", "xray", "-n", "60", "--no-pager")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Printf("journalctl: %v\n", err)
 	}
 }
 
