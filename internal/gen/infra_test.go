@@ -45,6 +45,7 @@ func TestInfraArtifactsRendered(t *testing.T) {
 		"AllowedIPs = 10.89.0.2/32",
 		"AllowedIPs = 10.89.0.3/32",
 		"PresharedKey =",
+		"PersistentKeepalive = 25",
 		"iif %i lookup",                       // выход через туннель — правило на интерфейс
 		"masquerade",                          // NAT на выходной туннель
 		"iptables -I FORWARD -i %i -j ACCEPT", // пиры друг друга

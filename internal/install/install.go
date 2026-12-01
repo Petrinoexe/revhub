@@ -839,6 +839,24 @@ WantedBy=timers.target
 	return r.run("systemctl", "enable", "--now", "revhub-acme-renew.timer")
 }
 
+// acmeHome — постоянный LE_WORKING_DIR: аккаунт и сертификаты должны лежать
+// там же, где их будет искать cron-таймер. Раньше выпуск шёл с домашним
+// каталогом acme.sh по умолчанию (рядом с бинарём в libexec), а таймер смотрел
+// в /etc/revhub/acme — продление не находило сертификат и молчало.
+func acmeHome(o Options) string {
+	return filepath.Join(o.EtcDir, "acme")
+}
+
+// acmeRun запускает acme.sh с тем же LE_WORKING_DIR, что и таймер.
+func (r *runner) acmeRun(o Options, sh string, args ...string) error {
+	if !r.dry {
+		if err := os.MkdirAll(acmeHome(o), 0o700); err != nil {
+			return err
+		}
+	}
+	return r.run("env", append([]string{"LE_WORKING_DIR=" + acmeHome(o), sh}, args...)...)
+}
+
 // acme выпускает сертификат через acme.sh — тот же путь, что у x-ui.
 func (r *runner) acme(o Options) error {
 	r.rep.Steps = append(r.rep.Steps, Step{Name: "ACME: acme.sh", Detail: "проверяю"})
@@ -860,10 +878,10 @@ func (r *runner) acme(o Options) error {
 	}
 	if o.Email != "" {
 		// аккаунт мог быть создан раньше — ошибку регистрации не считаем fatal
-		_ = r.run(sh, "--register-account", "-m", o.Email)
+		_ = r.acmeRun(o, sh, "--register-account", "-m", o.Email)
 	}
-	if err := r.run(issue[0], issue[1:]...); err != nil {
-		if !acmeSkipExit(err) && !acmeCertExists(sh, o.Domain) {
+	if err := r.acmeRun(o, sh, issue[1:]...); err != nil {
+		if !acmeSkipExit(err) && !acmeCertExists(o, sh, o.Domain) {
 			return fmt.Errorf("выпуск сертификата не удался: %w", err)
 		}
 		r.rep.Steps = append(r.rep.Steps, Step{Name: "  выпуск",
@@ -1303,7 +1321,7 @@ func (r *runner) installCert(o Options, sh, domain, certDir string) error {
 	}
 	certFile := filepath.Join(certDir, "fullchain.pem")
 	keyFile := filepath.Join(certDir, "key.pem")
-	err := r.run(sh, "--install-cert", "--force", "-d", domain, "--ecc",
+	err := r.acmeRun(o, sh, "--install-cert", "--force", "-d", domain, "--ecc",
 		"--fullchain-file", certFile,
 		"--key-file", keyFile,
 		"--reloadcmd", acmeReloadCmd(o))
@@ -1334,14 +1352,14 @@ func acmeSkipExit(err error) bool {
 	return false
 }
 
-// acmeCertExists — лежит ли у acme.sh уже выпущенный сертификат (рядом с самим
-// скриптом, в <name>_ecc или <name>). Нужен для случая, когда acme.sh вернул
-// ошибку, но файлы на месте.
-func acmeCertExists(sh, name string) bool {
-	dir := filepath.Dir(sh)
-	for _, d := range []string{name + "_ecc", name} {
-		if st, err := os.Stat(filepath.Join(dir, d, "fullchain.cer")); err == nil && st.Size() > 0 {
-			return true
+// acmeCertExists — лежит ли у acme.sh уже выпущенный сертификат в его рабочем
+// каталоге. Нужен для случая, когда acme.sh вернул ошибку, но файлы на месте.
+func acmeCertExists(o Options, sh, name string) bool {
+	for _, root := range []string{acmeHome(o), filepath.Dir(sh)} {
+		for _, d := range []string{name + "_ecc", name} {
+			if st, err := os.Stat(filepath.Join(root, d, "fullchain.cer")); err == nil && st.Size() > 0 {
+				return true
+			}
 		}
 	}
 	return false
@@ -1392,16 +1410,16 @@ func (r *runner) acmeIP(o Options, ip string) error {
 	if !r.dry && portBusy(port) {
 		return fmt.Errorf("порт %d занят: для HTTP-01 он должен быть свободен (или укажи --acme-http-port)", port)
 	}
-	if err := r.run(sh, "--set-default-ca", "--server", "letsencrypt", "--force"); err != nil {
+	if err := r.acmeRun(o, sh, "--set-default-ca", "--server", "letsencrypt", "--force"); err != nil {
 		return err
 	}
 	if email != "" {
-		_ = r.run(sh, "--register-account", "-m", email)
+		_ = r.acmeRun(o, sh, "--register-account", "-m", email)
 	}
-	if err := r.run(sh, "--issue", "-d", ip, "--standalone", "--httpport", strconv.Itoa(port),
+	if err := r.acmeRun(o, sh, "--issue", "-d", ip, "--standalone", "--httpport", strconv.Itoa(port),
 		"--server", "letsencrypt", "--certificate-profile", "shortlived", "--days", "6"); err != nil {
 		// код 2 (RENEW_SKIP) и уже лежащий сертификат — не провал выпуска
-		if !acmeSkipExit(err) && !acmeCertExists(sh, ip) {
+		if !acmeSkipExit(err) && !acmeCertExists(o, sh, ip) {
 			return fmt.Errorf("выпуск на %s: %w (порт %d должен быть доступен снаружи)", ip, err, port)
 		}
 		r.rep.Steps = append(r.rep.Steps, Step{Name: "  выпуск",

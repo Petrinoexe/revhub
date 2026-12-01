@@ -444,7 +444,7 @@ func TestAcmeIPWithStub(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub := `#!/bin/sh
-printf '%s\n' "$*" >> "` + logPath + `"
+printf '%s %s\n' "$LE_WORKING_DIR" "$*" >> "` + logPath + `"
 case " $* " in
   *" --install-cert "*)
     fc=""; kf=""
@@ -484,7 +484,7 @@ exit 0
 	}
 	log, _ := os.ReadFile(logPath)
 	txt := string(log)
-	for _, want := range []string{"--certificate-profile shortlived", "--install-cert", "--days 6", "--register-account"} {
+	for _, want := range []string{"--certificate-profile shortlived", "--install-cert", "--days 6", "--register-account", filepath.Join(dir, "acme")} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("в вызовах acme.sh нет %q:\n%s", want, txt)
 		}

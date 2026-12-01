@@ -15,6 +15,9 @@ import (
 const (
 	DefaultWireGuardSubnet = "10.88.0.0/24"
 	DefaultWireGuardMTU    = 1420
+	// DefaultWireGuardKeepalive — интервал keepalive для пиров и клиентов:
+	// клиенты за NAT не должны терять UDP-маппинг при простое.
+	DefaultWireGuardKeepalive = 25
 	// DNS отдаётся клиенту в его wg-quick конфиге: без него полный туннель
 	// уводит весь трафик, а резолвинг остаётся у провайдера (утечка + часть
 	// сайтов недоступна по геолокации).

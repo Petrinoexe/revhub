@@ -275,6 +275,9 @@ func buildWireGuardInbound(st model.State, in model.Inbound) (map[string]any, er
 			"allowedIPs": []string{peer.Address},
 			"email":      c.Email,
 			"level":      0,
+			// Держим NAT-маппинг клиента живым, иначе сессия «зависает»
+			// после простоя до следующего handshake.
+			"keepAlive": model.DefaultWireGuardKeepalive,
 		}
 		if peer.PresharedKey != "" {
 			p["preSharedKey"] = peer.PresharedKey

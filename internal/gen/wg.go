@@ -370,6 +370,7 @@ func ClientWGConf(st model.State, in model.Inbound, nodeID string) (string, erro
 		fmt.Fprintf(&b, "PublicKey = %s\n", peer.PublicKey)
 		fmt.Fprintf(&b, "PresharedKey = %s\n", peer.PresharedKey)
 		fmt.Fprintf(&b, "AllowedIPs = %s\n", peer.Address)
+		fmt.Fprintf(&b, "PersistentKeepalive = %d\n", model.DefaultWireGuardKeepalive)
 		peers++
 	}
 	if peers == 0 {

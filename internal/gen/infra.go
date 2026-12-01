@@ -190,6 +190,7 @@ func InfraWGConf(st model.State, nodeID string) (string, bool, error) {
 		fmt.Fprintf(&b, "PublicKey = %s\n", pr.PublicKey)
 		fmt.Fprintf(&b, "PresharedKey = %s\n", pr.PresharedKey)
 		fmt.Fprintf(&b, "AllowedIPs = %s\n", pr.Address)
+		fmt.Fprintf(&b, "PersistentKeepalive = %d\n", model.DefaultWireGuardKeepalive)
 		peers++
 	}
 	if peers == 0 {
@@ -241,7 +242,7 @@ func InfraPeerConfig(st model.State, peer model.InfraPeer) (string, bool, error)
 	}
 	b.WriteString("AllowedIPs = 0.0.0.0/0\n")
 	fmt.Fprintf(&b, "Endpoint = %s\n", endpoint)
-	b.WriteString("PersistentKeepalive = 25\n")
+	fmt.Fprintf(&b, "PersistentKeepalive = %d\n", model.DefaultWireGuardKeepalive)
 	return b.String(), true, nil
 }
 

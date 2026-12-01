@@ -65,7 +65,7 @@ func SingBoxJSON(st model.State, c model.Client) ([]byte, bool, error) {
 	host, _ := hostPort(node.PublicAddr, in.Port)
 	remotePeer := map[string]any{
 		"address": host, "port": in.Port, "public_key": in.WireGuard.PublicKey,
-		"allowed_ips": []string{"0.0.0.0/0"}, "persistent_keepalive_interval": 25,
+		"allowed_ips": []string{"0.0.0.0/0"}, "persistent_keepalive_interval": model.DefaultWireGuardKeepalive,
 	}
 	if peer.PresharedKey != "" {
 		remotePeer["pre_shared_key"] = peer.PresharedKey
