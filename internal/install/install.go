@@ -29,6 +29,8 @@ import (
 
 	"revhub/internal/auth"
 	"revhub/internal/certs"
+	"revhub/internal/fail2ban"
+	"revhub/internal/firewall"
 	"revhub/internal/gen"
 	"revhub/internal/model"
 	"revhub/internal/sub"
@@ -241,6 +243,27 @@ func Run(o Options) (*Report, error) {
 		return "поставлен: dnsmasq", nil
 	})
 
+	// ufw и fail2ban — базовая защита хоста. ufw нужен до включения портов,
+	// fail2ban — для SSH; ставим их в установку, переустановку и repair.
+	r.step("пакеты ufw/fail2ban", func() (string, error) {
+		if o.SkipPkgs {
+			return "пропущено флагом --skip-packages", errSkip
+		}
+		var missing []string
+		for _, bin := range []string{"ufw", "fail2ban-client"} {
+			if _, err := lookPath(bin); err != nil {
+				missing = append(missing, bin)
+			}
+		}
+		if len(missing) == 0 {
+			return "уже стоят: ufw, fail2ban", nil
+		}
+		if _, err := r.installPkgs("ufw", "fail2ban"); err != nil {
+			return "", err
+		}
+		return "поставлены: ufw, fail2ban", nil
+	})
+
 	if err := r.firstStepError(); err != nil {
 		return rep, err
 	}
@@ -255,6 +278,25 @@ func Run(o Options) (*Report, error) {
 	// 6. состояние + админ + первый клиент
 	st, err := writeState(o, tlsCfg, rep)
 	if err != nil {
+		return rep, err
+	}
+	securityNode := "node-1"
+	if len(st.Nodes) > 0 {
+		securityNode = st.Nodes[0].ID
+	}
+	r.step("UFW", func() (string, error) {
+		if o.SkipPkgs {
+			return "пропущено флагом --skip-packages", errSkip
+		}
+		return firewall.Configure(st, securityNode, o.DryRun)
+	})
+	r.step("fail2ban (SSH)", func() (string, error) {
+		if o.SkipPkgs {
+			return "пропущено флагом --skip-packages", errSkip
+		}
+		return fail2ban.Configure(firewall.SSHPort(), o.DryRun)
+	})
+	if err := r.firstStepError(); err != nil {
 		return rep, err
 	}
 
@@ -395,6 +437,25 @@ func Repair(o Options, statePath string) (*Report, error) {
 	}
 	rep.NodeID = nodeID
 
+	r.step("пакеты ufw/fail2ban", func() (string, error) {
+		if o.SkipPkgs {
+			return "пропущено флагом --skip-packages", errSkip
+		}
+		var missing []string
+		for _, bin := range []string{"ufw", "fail2ban-client"} {
+			if _, err := lookPath(bin); err != nil {
+				missing = append(missing, bin)
+			}
+		}
+		if len(missing) == 0 {
+			return "уже стоят: ufw, fail2ban", nil
+		}
+		if _, err := r.installPkgs("ufw", "fail2ban"); err != nil {
+			return "", err
+		}
+		return "поставлены: ufw, fail2ban", nil
+	})
+
 	xrayPath := filepath.Join(o.Prefix, "bin", "xray")
 	if p, err := lookXray(o.Prefix); err == nil {
 		xrayPath = p
@@ -467,6 +528,16 @@ func Repair(o Options, statePath string) (*Report, error) {
 		r.chownArtifacts(o, dir)
 		rep.ArtifactsDir = dir
 		return fmt.Sprintf("%d файла в %s", len(files), dir), nil
+	})
+	r.step("UFW", func() (string, error) {
+		st, err := readState(statePath)
+		if err != nil {
+			return "", err
+		}
+		return firewall.Configure(st, nodeID, o.DryRun)
+	})
+	r.step("fail2ban (SSH)", func() (string, error) {
+		return fail2ban.Configure(firewall.SSHPort(), o.DryRun)
 	})
 	if err := r.firstStepError(); err != nil {
 		return rep, err

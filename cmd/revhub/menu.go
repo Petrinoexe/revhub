@@ -28,7 +28,6 @@ func cmdMenu(args []string) {
 	}
 	in := bufio.NewReader(os.Stdin)
 	for {
-		clearScreen()
 		printMenuHeader()
 		fmt.Print(`
   1) Статус и адреса
@@ -43,6 +42,7 @@ func cmdMenu(args []string) {
  10) Обновление из репозитория
  11) Последние логи
  12) Перезапустить панель
+ 13) UFW и fail2ban (SSH)
   0) Выход
 
 выбор: `)
@@ -93,6 +93,9 @@ func cmdMenu(args []string) {
 				cmdRestart(nil)
 			}
 			pause(in)
+		case "13":
+			cmdSecurity(nil)
+			pause(in)
 		case "0", "q", "quit", "exit":
 			return
 		default:
@@ -105,12 +108,6 @@ func cmdMenu(args []string) {
 func readMenuLine(in *bufio.Reader) string {
 	s, _ := in.ReadString('\n')
 	return strings.TrimRight(s, "\r\n")
-}
-
-func clearScreen() {
-	if os.Getenv("TERM") != "" {
-		fmt.Print("\033[H\033[2J")
-	}
 }
 
 func pause(in *bufio.Reader) {
@@ -193,7 +190,6 @@ func serviceState(name string) string {
 }
 
 func menuPanel(in *bufio.Reader) {
-	clearScreen()
 	printMenuHeader()
 	fmt.Print(`
   1) Показать адрес и доступ
