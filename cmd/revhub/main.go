@@ -46,9 +46,17 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			cmdMenu(nil)
+			return
+		}
 		usage()
 	}
 	switch os.Args[1] {
+	case "menu":
+		cmdMenu(os.Args[2:])
+	case "update":
+		cmdUpdate(os.Args[2:])
 	case "serve":
 		cmdServe(os.Args[2:])
 	case "render":
@@ -85,7 +93,11 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `revhub — панель для хаба с обратными туннелями
 
-  revhub serve    [--addr 127.0.0.1:2096] [--state state.json] [--out out] [--noauth]
+  revhub            # интерактивное меню (как в 3x-ui)
+  revhub menu       # то же самое явно
+  revhub update     [--repo URL] [--branch master] [--src DIR] [--no-repair]
+                    # git pull → go build → установка бинаря → repair
+  revhub serve      [--addr 127.0.0.1:2096] [--state state.json] [--out out] [--noauth]
   revhub install  --host <ip|домен> [--tls domain|ip-le|ip|reality|none] [--domain d] [--panel-tls]
   revhub tls selfsigned --hosts ip[,домен] [--out DIR] [--days N]
   revhub tls info       --cert FILE [--json]
