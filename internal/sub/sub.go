@@ -88,7 +88,10 @@ func vlessLink(in model.Inbound, node model.Node, host string, port int, c model
 		q.Set("sni", sni)
 	}
 	if in.Security == "tls" {
-		q.Set("fp", "chrome")
+		q.Set("fp", in.EffectiveFingerprint())
+		if alpn := model.NormalizeALPN(in.ALPN); alpn != "" {
+			q.Set("alpn", alpn)
+		}
 		// Самоподписанный сертификат не проверить по цепочке: клиенту либо
 		// allowInsecure, либо пин (его печатает `revhub tls info`).
 		if in.CertSource == "panel" && in.CertSHA256 != "" {
@@ -100,7 +103,7 @@ func vlessLink(in model.Inbound, node model.Node, host string, port int, c model
 	if in.Security == "reality" {
 		q.Set("pbk", in.PublicKey)
 		q.Set("sid", in.ShortID)
-		q.Set("fp", "chrome")
+		q.Set("fp", in.EffectiveFingerprint())
 	}
 	if in.Path != "" {
 		q.Set("path", in.Path)

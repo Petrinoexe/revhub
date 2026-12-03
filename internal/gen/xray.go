@@ -218,6 +218,7 @@ func buildInbound(st model.State, in model.Inbound) (map[string]any, error) {
 	stream, err := streamSettings(streamOpts{
 		Transport: in.Transport, Security: in.Security, SNI: sni, Dest: in.Dest,
 		Path: in.Path, PrivateKey: in.PrivateKey, ShortID: in.ShortID,
+		Fingerprint: in.EffectiveFingerprint(), ALPN: in.ALPNList(),
 		CertFile: cert, KeyFile: key,
 	})
 	if err != nil {
@@ -411,6 +412,8 @@ func tlsResolve(source, domain, ip, certFile, keyFile string) (sni, cert, key st
 type streamOpts struct {
 	Transport, Security, SNI, Dest, Path string
 	PrivateKey, ShortID, PublicKey       string
+	Fingerprint                          string
+	ALPN                                 []string
 	CertFile, KeyFile, Pin               string
 }
 
@@ -441,6 +444,9 @@ func streamSettings(o streamOpts) (map[string]any, error) {
 		if o.SNI != "" {
 			tls["serverName"] = o.SNI
 		}
+		if len(o.ALPN) > 0 {
+			tls["alpn"] = o.ALPN
+		}
 		if o.CertFile != "" && o.KeyFile != "" {
 			tls["certificates"] = []any{map[string]any{
 				"certificateFile": o.CertFile,
@@ -455,7 +461,11 @@ func streamSettings(o streamOpts) (map[string]any, error) {
 		if o.SNI == "" {
 			return nil, fmt.Errorf("для reality нужен sni")
 		}
-		r := map[string]any{"serverNames": []string{o.SNI}, "fingerprint": "chrome"}
+		fingerprint := o.Fingerprint
+		if fingerprint == "" {
+			fingerprint = model.DefaultFingerprint
+		}
+		r := map[string]any{"serverNames": []string{o.SNI}, "fingerprint": fingerprint}
 		if o.Dest != "" {
 			r["dest"] = o.Dest
 		}

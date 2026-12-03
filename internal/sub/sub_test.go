@@ -8,6 +8,15 @@ import (
 	"revhub/internal/model"
 )
 
+func TestLinkUsesInboundFingerprint(t *testing.T) {
+	st := model.Demo()
+	st.Inbounds[0].Fingerprint = "firefox"
+	links := Links(st, st.Clients[0])
+	if len(links) != 1 || !strings.Contains(links[0], "fp=firefox") {
+		t.Fatalf("клиент не получил выбранный fingerprint: %v", links)
+	}
+}
+
 func TestLinksContainRealityParams(t *testing.T) {
 	st := model.Demo()
 	links := Links(st, st.Clients[0])
@@ -30,10 +39,14 @@ func TestTLSLinkUsesCertificateName(t *testing.T) {
 	in := &st.Inbounds[0]
 	in.Security, in.CertSource, in.Domain, in.IP = "tls", "acme", "vpn.example.com", ""
 	in.SNI = ""
+	in.ALPN = "h2, http/1.1"
 	st.Nodes[0].PublicAddr = "203.0.113.9:443"
 	links := Links(st, st.Clients[0])
 	if len(links) != 1 || !strings.Contains(links[0], "sni=vpn.example.com") {
 		t.Fatalf("клиент не получил имя TLS-сертификата: %v", links)
+	}
+	if !strings.Contains(links[0], "alpn=h2%2Chttp%2F1.1") {
+		t.Fatalf("клиент не получил ALPN: %v", links)
 	}
 }
 

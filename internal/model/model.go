@@ -94,6 +94,15 @@ type Inbound struct {
 	ShortID    string `json:"short_id"`
 	Path       string `json:"path"`
 	Flow       string `json:"flow"`
+	// Fingerprint — uTLS-отпечаток клиента (chrome, firefox, safari, ios,
+	// android, edge, 360, qq, random). Сервер его не проверяет, но ссылка
+	// подписки должна отдавать выбранный отпечаток: от него зависит, как
+	// выглядит TLS ClientHello у клиента и проходит ли он DPI.
+	// Пусто = chrome (историческое поведение).
+	Fingerprint string `json:"fingerprint"`
+	// ALPN — список протоколов для TLS, через запятую (h2,http/1.1).
+	// Пусто = не задавать; сервер и ссылка подписки используют одно значение.
+	ALPN string `json:"alpn"`
 	// TLS. Источник сертификата выбирается явно:
 	//   acme       — домен, сертификат выпускает acme.sh на узле
 	//   acmeip     — голый IP через Let's Encrypt (shortlived, ~6 дней)
@@ -182,6 +191,67 @@ func (c Client) Expired() bool {
 	}
 	t, err := time.Parse(time.RFC3339, c.ExpiresAt)
 	return err != nil || !time.Now().Before(t)
+}
+
+const DefaultFingerprint = "chrome"
+
+// ValidFingerprint — набор отпечатков, которые понимает uTLS в Xray.
+// Список намеренно закрытый: опечатка в поле иначе молча уедет в подписку
+// и клиент не сможет установить TLS.
+func ValidFingerprint(v string) bool {
+	switch v {
+	case "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized":
+		return true
+	}
+	return false
+}
+
+// EffectiveFingerprint возвращает отпечаток для ссылки подписки. Пустое
+// значение означает историческое поведение — chrome.
+func (in Inbound) EffectiveFingerprint() string {
+	if in.Fingerprint == "" {
+		return DefaultFingerprint
+	}
+	return in.Fingerprint
+}
+
+// NormalizeALPN убирает пробелы вокруг элементов и пустые элементы,
+// сохраняя порядок. "h2, http/1.1" → "h2,http/1.1".
+func NormalizeALPN(v string) string {
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// ALPNList — значение ALPN для Xray (без пустых элементов).
+func (in Inbound) ALPNList() []string {
+	v := NormalizeALPN(in.ALPN)
+	if v == "" {
+		return nil
+	}
+	return strings.Split(v, ",")
+}
+
+// ValidALPN принимает только протоколы, которые реально понимает TLS-клиент
+// Xray; произвольная строка иначе уедет в конфиг и сломает рукопожатие.
+func ValidALPN(v string) bool {
+	v = NormalizeALPN(v)
+	if v == "" {
+		return true
+	}
+	for _, p := range strings.Split(v, ",") {
+		switch p {
+		case "h2", "http/1.1", "http/1.0", "h3":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // EffectiveFlow restricts Vision to VLESS over TCP with TLS or REALITY.
@@ -436,6 +506,10 @@ func (s *State) Normalize() {
 		if in.Security == "" {
 			in.Security = "tls" // по умолчанию обычный TLS, reality — осознанный выбор
 		}
+		if in.Fingerprint == "" {
+			in.Fingerprint = DefaultFingerprint
+		}
+		in.ALPN = NormalizeALPN(in.ALPN)
 		if in.Listen == "" {
 			in.Listen = "0.0.0.0"
 		}
@@ -622,6 +696,12 @@ func (s State) Validate() error {
 			if in.PrivateKey == "" || in.ShortID == "" || in.Dest == "" || in.SNI == "" {
 				add("инбаунд %s: для reality нужны private_key, short_id, dest, sni", in.Tag)
 			}
+		}
+		if in.Fingerprint != "" && !ValidFingerprint(in.Fingerprint) {
+			add("инбаунд %s: неизвестный fingerprint %q", in.Tag, in.Fingerprint)
+		}
+		if in.ALPN != "" && !ValidALPN(in.ALPN) {
+			add("инбаунд %s: недопустимый ALPN %q (ожидается h2,http/1.1)", in.Tag, in.ALPN)
 		}
 		source := in.CertSource
 		if source == "panel" {

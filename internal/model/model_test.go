@@ -89,6 +89,50 @@ func TestValidateRequiresIPForLECertificate(t *testing.T) {
 	}
 }
 
+func TestValidFingerprint(t *testing.T) {
+	for _, fp := range []string{"chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"} {
+		if !ValidFingerprint(fp) {
+			t.Errorf("fingerprint %q должен приниматься", fp)
+		}
+	}
+	if ValidFingerprint("definitely-not-a-fingerprint") {
+		t.Error("неизвестный fingerprint не должен проходить валидацию")
+	}
+}
+
+func TestFingerprintDefaultsToChrome(t *testing.T) {
+	st := Demo()
+	if got := st.Inbounds[0].EffectiveFingerprint(); got != DefaultFingerprint {
+		t.Fatalf("пустой fingerprint = %q, ожидался %q", got, DefaultFingerprint)
+	}
+	st.Inbounds[0].Fingerprint = "firefox"
+	if got := st.Inbounds[0].EffectiveFingerprint(); got != "firefox" {
+		t.Fatalf("fingerprint = %q, ожидался firefox", got)
+	}
+}
+
+func TestValidateRejectsUnknownFingerprint(t *testing.T) {
+	st := Demo()
+	st.Inbounds[0].Fingerprint = "wrong"
+	if err := st.Validate(); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+		t.Fatalf("ожидалась ошибка про fingerprint, получено %v", err)
+	}
+}
+func TestNormalizeALPN(t *testing.T) {
+	if got := NormalizeALPN(" h2, http/1.1 ,, "); got != "h2,http/1.1" {
+		t.Fatalf("ALPN = %q", got)
+	}
+	if !ValidALPN("h2,http/1.1") || !ValidALPN("") || ValidALPN("h2,ftp") {
+		t.Fatal("неверная проверка ALPN")
+	}
+	st := Demo()
+	st.Inbounds[0].ALPN = "h2, http/1.1"
+	st.Normalize()
+	if got := st.Inbounds[0].ALPN; got != "h2,http/1.1" {
+		t.Fatalf("Normalize не почистил ALPN: %q", got)
+	}
+}
+
 func TestValidateWireGuardDNS(t *testing.T) {
 	st := Demo()
 	st.Inbounds = append(st.Inbounds, Inbound{

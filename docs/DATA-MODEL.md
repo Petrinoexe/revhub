@@ -26,6 +26,8 @@
 | `private_key`, `public_key`, `short_id` | ключи reality (генерирует панель) |
 | `path` | для ws/xhttp |
 | `flow` | `xtls-rprx-vision` только для reality+tcp |
+| `fingerprint` | uTLS-отпечаток клиента (`chrome`, `firefox`, `safari`, `ios`, `android`, `edge`, `360`, `qq`, `random`); по умолчанию `chrome`, попадает в `fp=` подписки и в reality-настройки сервера |
+| `alpn` | список ALPN для TLS через запятую (`h2,http/1.1`); пусто — не задавать |
 | `security` | `tls` (по умолчанию) \| `reality` \| `none` |
 | `cert_source` | `acme` (домен) \| `acmeip` (IP через Let's Encrypt) \| `selfsigned` (IP без CA) \| `file` (готовые файлы) |
 | `domain`, `ip` | два разных поля: домен для acme/SNI, IP — для самоподписанного |

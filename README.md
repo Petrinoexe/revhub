@@ -90,6 +90,9 @@ sudo revhub security
 
 **Клиенты**
 - VLESS-инбаунды: `tcp`, `ws`, `xhttp`; security — `tls` или `reality`;
+- `fingerprint` (uTLS: `chrome`, `firefox`, `safari`, `ios`, `android`, `edge`,
+  `360`, `qq`, `random`) выбирается на инбаунде и попадает в `fp=` подписки;
+- `alpn` (`h2,http/1.1`) задаёт ALPN и на сервере, и в ссылке подписки;
 - TLS: `acme` по домену, `acmeip` — сертификат Let's Encrypt на голый IP
   (shortlived, ~6 дней), `selfsigned` на IP с пином, `file` — свои файлы;
 - UUID, срок, квота, привязка к инбаундам, подписка `/sub/<token>`.

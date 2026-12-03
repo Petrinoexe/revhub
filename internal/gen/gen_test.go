@@ -37,6 +37,43 @@ func TestExpiredVLESSClientExcludedFromServer(t *testing.T) {
 	t.Fatal("нет клиентского инбаунда")
 }
 
+func TestTLSStreamSettingsALPN(t *testing.T) {
+	ss, err := streamSettings(streamOpts{Security: "tls", SNI: "vpn.example.com", ALPN: []string{"h2", "http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls := ss["tlsSettings"].(map[string]any)
+	alpn := tls["alpn"].([]string)
+	if len(alpn) != 2 || alpn[0] != "h2" || alpn[1] != "http/1.1" {
+		t.Fatalf("ALPN в TLS = %v", alpn)
+	}
+}
+
+func TestRealityFingerprintFromInbound(t *testing.T) {
+	st := model.Demo()
+	st.Inbounds[0].Fingerprint = "firefox"
+	raw, err := XrayJSON(st, "hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range cfg["inbounds"].([]any) {
+		in := item.(map[string]any)
+		if in["tag"] != "hub-reality" {
+			continue
+		}
+		reality := in["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
+		if got := reality["fingerprint"]; got != "firefox" {
+			t.Fatalf("fingerprint reality = %v, ожидался firefox", got)
+		}
+		return
+	}
+	t.Fatal("нет инбаунда hub-reality")
+}
+
 func TestHubConfig(t *testing.T) {
 	st := model.Demo()
 	raw, err := XrayJSON(st, "hub")
