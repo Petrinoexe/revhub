@@ -157,11 +157,24 @@ func syncSource(o updateOptions, out io.Writer) error {
 			return fmt.Errorf("в %s есть незакоммиченные изменения — обновление остановлено; закоммить/убери их или укажи --src", o.Source)
 		}
 		fmt.Fprintf(out, "git pull %s в %s\n", o.Branch, o.Source)
-		if err := runGit(o.Source, out, "fetch", "--depth=1", "origin", o.Branch); err != nil {
+		// Не делаем fetch --depth=1 на существующем клоне: каждый такой
+		// fetch объявляет полученный коммит новым корнем (shallow boundary),
+		// и git перестаёт видеть общего предка с локальным HEAD. Внешне это
+		// выглядит как «ветки разошлись», хотя локальных коммитов нет.
+		shallow, err := gitOutput(o.Source, "rev-parse", "--is-shallow-repository")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(shallow) == "true" {
+			fmt.Fprintln(out, "репозиторий shallow — добираю историю (unshallow)")
+			if err := runGit(o.Source, out, "fetch", "--unshallow", "origin", o.Branch); err != nil {
+				return err
+			}
+		} else if err := runGit(o.Source, out, "fetch", "origin", o.Branch); err != nil {
 			return err
 		}
 		if err := runGit(o.Source, out, "merge", "--ff-only", "FETCH_HEAD"); err != nil {
-			return err
+			return fmt.Errorf("не удалось fast-forward до origin/%s; если локальные коммиты не нужны, сохрани их в ветку и выполни git reset --hard origin/%s: %w", o.Branch, o.Branch, err)
 		}
 		return nil
 	}
