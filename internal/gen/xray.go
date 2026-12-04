@@ -290,12 +290,22 @@ func buildWireGuardInbound(st model.State, in model.Inbound) (map[string]any, er
 		"peers":     peers,
 		"mtu":       model.DefaultWireGuardMTU,
 	}
+	// WireGuard передаёт IP назначения, а не имя сайта. Извлекаем имя
+	// из HTTP/TLS/QUIC для доменных правил, не подменяя адрес назначения.
+	sniffing := map[string]any{
+		"enabled": true, "routeOnly": true,
+		"destOverride": []string{"http", "tls", "quic"},
+	}
+	if subnet := st.InfraSubnet(in.NodeID); subnet != "" {
+		sniffing["ipsExcluded"] = []string{subnet}
+	}
 	return map[string]any{
 		"tag":      in.Tag,
 		"listen":   in.Listen,
 		"port":     in.Port,
 		"protocol": "wireguard",
 		"settings": settings,
+		"sniffing": sniffing,
 	}, nil
 }
 
