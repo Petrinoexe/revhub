@@ -2,27 +2,28 @@ package api
 
 import (
 	"net/http"
-	"sort"
 
 	"revhub/internal/model"
 )
 
 type balancerPreviewClient struct {
-	ID      string `json:"id"`
-	Email   string `json:"email"`
-	Enabled bool   `json:"enabled"`
-	Expired bool   `json:"expired"`
+	ID                string `json:"id"`
+	Email             string `json:"email"`
+	Enabled           bool   `json:"enabled"`
+	Expired           bool   `json:"expired"`
+	PrimaryTunnelID   string `json:"primary_tunnel_id,omitempty"`
+	EffectiveTunnelID string `json:"effective_tunnel_id,omitempty"`
 }
-
 type balancerPreviewGroup struct {
-	TunnelID   string                  `json:"tunnel_id"`
-	TunnelName string                  `json:"tunnel_name"`
-	Count      int                     `json:"count"`
-	Clients    []balancerPreviewClient `json:"clients"`
+	TunnelID      string                  `json:"tunnel_id"`
+	TunnelName    string                  `json:"tunnel_name"`
+	Count         int                     `json:"count"`
+	AssignedCount int                     `json:"assigned_count"`
+	Clients       []balancerPreviewClient `json:"clients"`
 }
 
-// previewBalancer is deliberately read-only. These are initial planning groups,
-// not persisted sticky assignments and not the current traffic distribution.
+// Read-only desired assignments. Apply status, not this response alone, proves
+// that the corresponding routing snapshot has reached the running core.
 func (s *Server) previewBalancer(w http.ResponseWriter, r *http.Request) {
 	st := s.Store.Snapshot()
 	var b *model.Balancer
@@ -40,40 +41,66 @@ func (s *Server) previewBalancer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	tunnelNames := make(map[string]string, len(st.Tunnels))
+	names := map[string]string{}
 	for _, t := range st.Tunnels {
-		tunnelNames[t.ID] = t.Name
+		names[t.ID] = t.Name
 	}
 	groups := make([]balancerPreviewGroup, len(b.PrimaryTunnelIDs))
+	indices := map[string]int{}
 	for i, id := range b.PrimaryTunnelIDs {
-		groups[i] = balancerPreviewGroup{TunnelID: id, TunnelName: tunnelNames[id], Clients: []balancerPreviewClient{}}
+		groups[i] = balancerPreviewGroup{TunnelID: id, TunnelName: names[id], Clients: []balancerPreviewClient{}}
+		indices[id] = i
 	}
-	entryInbounds := map[string]bool{}
-	for _, in := range st.Inbounds {
-		if in.NodeID == b.NodeID && in.Enabled {
-			entryInbounds[in.ID] = true
+	fallback := balancerPreviewGroup{TunnelID: b.FallbackTunnelID, TunnelName: names[b.FallbackTunnelID], Clients: []balancerPreviewClient{}}
+	blocked := []balancerPreviewClient{}
+	var runtime *model.BalancerState
+	for i := range st.BalancerStates {
+		if st.BalancerStates[i].BalancerID == b.ID {
+			runtime = &st.BalancerStates[i]
+			break
 		}
 	}
-	clients := []balancerPreviewClient{}
-	for _, c := range st.Clients {
-		for _, id := range c.Inbounds {
-			if entryInbounds[id] {
-				clients = append(clients, balancerPreviewClient{ID: c.ID, Email: c.Email, Enabled: c.Enabled, Expired: c.Expired()})
-				break // A client attached to several entry inbounds is one assignment.
+	clients := st.BalancerClients(*b)
+	for i, client := range clients {
+		c := balancerPreviewClient{ID: client.ID, Email: client.Email, Enabled: client.Enabled, Expired: client.Expired()}
+		home := b.PrimaryTunnelIDs[i%len(groups)]
+		target := home
+		if runtime != nil {
+			home = runtime.Assignments[c.ID]
+			target = home
+			if override := runtime.Overrides[home]; override != "" {
+				target = override
+			}
+			if home == "" {
+				target = "block"
+			}
+			c.PrimaryTunnelID = home
+			c.EffectiveTunnelID = target
+		}
+		if index, ok := indices[home]; ok {
+			groups[index].AssignedCount++
+		}
+		switch {
+		case target == b.FallbackTunnelID:
+			fallback.Clients = append(fallback.Clients, c)
+			fallback.Count++
+		case target == "block" || target == "":
+			blocked = append(blocked, c)
+		default:
+			if index, ok := indices[target]; ok {
+				groups[index].Clients = append(groups[index].Clients, c)
+				groups[index].Count++
+			} else {
+				c.EffectiveTunnelID = "block"
+				blocked = append(blocked, c)
 			}
 		}
 	}
-	sort.Slice(clients, func(i, j int) bool { return clients[i].ID < clients[j].ID })
-	for i, c := range clients {
-		g := &groups[i%len(groups)]
-		g.Clients = append(g.Clients, c)
-		g.Count++
+	mode := "preview"
+	if runtime != nil {
+		mode = "sticky"
 	}
-	fallback := balancerPreviewGroup{TunnelID: b.FallbackTunnelID, TunnelName: tunnelNames[b.FallbackTunnelID], Clients: []balancerPreviewClient{}}
+	active := st.ActiveBalancer(b.ID)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"balancer_id": b.ID, "node_id": b.NodeID,
-		"mode": "preview", "routing_enabled": false,
-		"total_clients": len(clients), "groups": groups, "fallback": fallback,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"balancer_id": b.ID, "node_id": b.NodeID, "mode": mode, "active": active, "routing_enabled": active, "total_clients": len(clients), "groups": groups, "fallback": fallback, "blocked_clients": blocked})
 }

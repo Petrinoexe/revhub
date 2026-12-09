@@ -6,10 +6,12 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"revhub/internal/gen"
 	"revhub/internal/store"
+	"revhub/internal/xrayroute"
 )
 
 // cmdApplyLocal применяет конфигурацию узла на этой машине. Вызывается панелью
@@ -24,7 +26,12 @@ func cmdApplyLocal(args []string) {
 	fs := flag.NewFlagSet("apply-local", flag.ExitOnError)
 	statePath := fs.String("state", "/etc/revhub/state.json", "файл состояния")
 	node := fs.String("node", "node-1", "id локального узла")
+	routesOnly := fs.Bool("routes-only", false, "только горячее применение правил и служебных проб, без рестарта")
+	allowRestart := fs.Bool("allow-restart", false, "явно разрешить полный apply при несовместимых изменениях ядра")
 	_ = fs.Parse(args)
+	if *allowRestart && *routesOnly {
+		log.Fatal("--allow-restart несовместим с --routes-only")
+	}
 
 	if os.Geteuid() != 0 {
 		log.Fatalf("apply-local требует root (uid=%d); вызывается через sudo из панели", os.Geteuid())
@@ -78,7 +85,33 @@ func cmdApplyLocal(args []string) {
 	if pathEnv != "" {
 		dirs = append(strings.Split(pathEnv, ":"), dirs...)
 	}
-	cmd.Env = append(os.Environ(), "PATH="+joinUnique(dirs), "XRAY_BIN="+xrayBin)
+	cmd.Env = append(os.Environ(), "PATH="+joinUnique(dirs), "XRAY_BIN="+xrayBin, "STATE_DIR="+filepath.Dir(*statePath))
+	configPath := os.Getenv("XRAY_CONFIG")
+	if configPath == "" {
+		configPath = "/usr/local/etc/xray/config.json"
+	}
+	if err := os.MkdirAll(filepath.Dir(configPath), 0750); err != nil {
+		log.Fatal(err)
+	}
+	unlock, err := xrayroute.LockConfig(configPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer unlock()
+	policy := localRoutingPolicy{AllowRestart: *allowRestart}
+	for _, b := range stst.Balancers {
+		if stst.ActiveBalancer(b.ID) {
+			policy.ProtectCore = true
+		}
+	}
+	if text, err := applyLocalRouting(filepath.Join(dir, "xray.json"), configPath, xrayBin, filepath.Dir(*statePath), *routesOnly, policy); err != nil {
+		log.Fatalf("routing apply: %v", err)
+	} else if text != "" {
+		fmt.Println(text)
+	}
+	if *routesOnly {
+		return
+	}
 	out, runErr := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if text != "" {

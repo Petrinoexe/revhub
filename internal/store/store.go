@@ -22,7 +22,7 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
-	s := &Store{path: path}
+	s := &Store{path: path, st: model.State{BalancerGeneration: 1}}
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -31,7 +31,7 @@ func Open(path string) (*Store, error) {
 		}
 		s.st.Normalize()
 	case errors.Is(err, os.ErrNotExist):
-		s.st = model.State{Version: model.StateVersion}
+		s.st = model.State{Version: model.StateVersion, BalancerGeneration: 1}
 		if err := s.persist(); err != nil {
 			return nil, err
 		}
@@ -49,6 +49,7 @@ func (s *Store) Snapshot() model.State {
 	b, _ := json.Marshal(s.st)
 	var cp model.State
 	_ = json.Unmarshal(b, &cp)
+	cp.BalancerGeneration = s.st.BalancerGeneration
 	return cp
 }
 
@@ -61,6 +62,10 @@ func (s *Store) Replace(st model.State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := s.st
+	st.BalancerGeneration = prev.BalancerGeneration
+	if st.BalancerInputsFingerprint() != prev.BalancerInputsFingerprint() {
+		st.BalancerGeneration++
+	}
 	s.st = st
 	if err := s.persist(); err != nil {
 		s.st = prev
@@ -80,6 +85,7 @@ func (s *Store) Patch(fn func(*model.State) error) error {
 	if err := json.Unmarshal(b, &next); err != nil {
 		return err
 	}
+	next.BalancerGeneration = cp.BalancerGeneration
 	if err := fn(&next); err != nil {
 		return err
 	}
@@ -88,6 +94,10 @@ func (s *Store) Patch(fn func(*model.State) error) error {
 		return err
 	}
 	prev := s.st
+	next.BalancerGeneration = prev.BalancerGeneration
+	if next.BalancerInputsFingerprint() != prev.BalancerInputsFingerprint() {
+		next.BalancerGeneration++
+	}
 	s.st = next
 	if err := s.persist(); err != nil {
 		s.st = prev

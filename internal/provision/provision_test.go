@@ -32,6 +32,16 @@ func (f *fakeNode) Run(cmd string) (string, error) {
 	switch {
 	case strings.HasPrefix(cmd, "uid=$(id -u)"):
 		return "__REVHUB_UID__=" + f.uid + "\n", nil
+	case strings.Contains(cmd, "__REVHUB_TMP__="):
+		return "__REVHUB_TMP__=/root/.revhub-routing.ABCDef12\n", nil
+	case strings.Contains(cmd, "__REVHUB_DIR__="):
+		return "__REVHUB_DIR__=ready\n", nil
+	case strings.Contains(cmd, "__REVHUB_CACHE__="):
+		return "__REVHUB_CACHE__=ready\n", nil
+	case strings.Contains(cmd, "--protocol-version"):
+		return "revhub-node-apply-v1\n", nil
+	case strings.Contains(cmd, "apply-routes-file --ordinary"):
+		return "unit mock node applied", nil
 	case strings.HasPrefix(cmd, "command -v "):
 		return "/usr/bin/x", nil
 	case strings.HasPrefix(cmd, "test -s /etc/revhub/tls/fullchain"):

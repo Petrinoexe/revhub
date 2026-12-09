@@ -24,6 +24,7 @@ type Query struct {
 	Inbound string `json:"inbound"`
 	Domain  string `json:"domain"`
 	IP      string `json:"ip"`
+	Source  string `json:"source,omitempty"` // WireGuard peer source IP; wins over synthetic User.
 	Port    string `json:"port"`
 	Network string `json:"network"`
 }
@@ -86,7 +87,16 @@ func Check(st model.State, q Query) Decision {
 			continue
 		}
 		num++
-		ok, unknown, why := match(r, q)
+		outbound := r.Outbound
+		query := q
+		if strings.HasPrefix(r.Outbound, "bal:") {
+			var applicable bool
+			outbound, applicable = balancerQueryTarget(st, r, &query)
+			if !applicable {
+				continue
+			}
+		}
+		ok, unknown, why := match(r, query)
 		if !ok {
 			continue
 		}
@@ -95,7 +105,7 @@ func Check(st model.State, q Query) Decision {
 			continue
 		}
 		return Decision{Matched: true, RuleNum: num, RuleName: r.Name,
-			Outbound: r.Outbound, Reason: why, Uncertain: unc}
+			Outbound: outbound, Reason: why, Uncertain: unc}
 	}
 	// Как и в Xray, сохранённые выходы действуют после явных правил.
 	if q.Inbound != "" && q.Node != "" {
@@ -107,13 +117,13 @@ func Check(st model.State, q Query) Decision {
 			if in.Kind == model.InboundWireGuard && q.User != "" {
 				for _, c := range st.Clients {
 					if _, ok := c.WireGuard[in.ID]; ok && c.Email == q.User &&
-						c.Enabled && !c.Expired() && tags[c.Egress] {
+						c.Enabled && !c.Expired() && !strings.HasPrefix(c.Egress, "bal:") && tags[c.Egress] {
 						return Decision{Matched: true, RuleName: "личный выход " + q.User,
 							Outbound: c.Egress, Reason: "нет совпадения в списке маршрутов", Uncertain: unc}
 					}
 				}
 			}
-			if tags[in.Egress] {
+			if !strings.HasPrefix(in.Egress, "bal:") && tags[in.Egress] {
 				return Decision{Matched: true, RuleName: "выход сети " + in.Tag,
 					Outbound: in.Egress, Reason: "нет совпадения в списке маршрутов", Uncertain: unc}
 			}
@@ -121,6 +131,42 @@ func Check(st model.State, q Query) Decision {
 	}
 	return Decision{Matched: false, Outbound: model.TagDirect,
 		Reason: "ни одно правило не совпало → сработает заглушка direct", Uncertain: unc}
+}
+
+func balancerQueryTarget(st model.State, r model.Rule, q *Query) (string, bool) {
+	for _, b := range st.Balancers {
+		if b.Tag() != r.Outbound || b.NodeID != q.Node {
+			continue
+		}
+		ins, err := st.BalancerInbounds(b, r)
+		if err != nil {
+			return model.TagBlock, true
+		}
+		for _, in := range ins {
+			if in.Tag != q.Inbound {
+				continue
+			}
+			requestedUser := q.User
+			if in.Kind == model.InboundWireGuard && q.Source != "" {
+				q.User = ""
+			}
+			for _, c := range st.BalancerClients(b) {
+				identityMatches := c.Email == requestedUser
+				if in.Kind == model.InboundWireGuard && q.Source != "" {
+					peer := c.WireGuard[in.ID]
+					_, subnet, err := net.ParseCIDR(peer.Address)
+					identityMatches = err == nil && subnet.Contains(net.ParseIP(q.Source))
+				}
+				if c.Enabled && !c.Expired() && contains(c.Inbounds, in.ID) && identityMatches {
+					q.User = c.Email
+					return st.BalancerTarget(b.ID, c.ID), true
+				}
+			}
+			return model.TagBlock, true
+		}
+		return model.TagBlock, false
+	}
+	return model.TagBlock, false
 }
 
 func match(r model.Rule, q Query) (ok, unknown bool, why string) {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"revhub/internal/model"
 )
@@ -18,6 +19,8 @@ func TestLegacyStateSavePreservesServerOwnedBalancers(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		t.Run(map[bool]string{false: "omitted", true: "stale payload"}[stale], func(t *testing.T) {
 			bodyState := legacy
+			// Only balancer metadata is stale here; ordinary core writes use CAS.
+			bodyState.ConfigRevision = s.Store.Snapshot().ConfigRevision
 			if stale {
 				bodyState.Balancers = []model.Balancer{{ID: id, Name: "outdated form"}}
 			}
@@ -51,18 +54,27 @@ func TestCannotRemoveTunnelReferencedByBalancer(t *testing.T) {
 	}
 }
 
-func TestBalancerCannotBeActivatedAsRouteInStageOne(t *testing.T) {
+func TestBalancerRouteActivationPersistsHomesAndSchedulesApply(t *testing.T) {
 	s, h := balancerTestServer(t)
 	id := createTestBalancer(t, h)
 	st := s.Store.Snapshot()
 	st.Routes[0].Outbound = "bal:" + id
 	body, _ := json.Marshal(st)
 	w := balancerRequest(h, http.MethodPut, "/api/state", string(body))
-	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("stage 1 accepted unsupported live routing: %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("balancer route activation: %d %s", w.Code, w.Body.String())
 	}
-	if s.Apply.Last().Reason != "" {
-		t.Fatal("unsupported balancer routing reached Apply")
+	if s.Apply.Last().Reason != "save" {
+		t.Fatal("balancer route did not schedule application")
+	}
+	for i := 0; i < 200 && s.Apply.Last().Running; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if s.Apply.Last().Running {
+		t.Fatal("test application did not finish")
+	}
+	if got := s.Store.Snapshot().BalancerStates; len(got) != 1 || len(got[0].Assignments) != 7 {
+		t.Fatal("activation did not persist sticky homes")
 	}
 }
 
@@ -86,12 +98,12 @@ func TestConcurrentLegacySavesDoNotLoseCreatedBalancers(t *testing.T) {
 	}
 	wg.Wait()
 	for i, code := range codes {
-		want := http.StatusOK
 		if i%2 == 0 {
-			want = http.StatusCreated
-		}
-		if code != want {
-			t.Fatalf("request %d failed with %d", i, code)
+			if code != http.StatusCreated {
+				t.Fatalf("create %d failed with %d", i, code)
+			}
+		} else if code != http.StatusOK && code != http.StatusConflict {
+			t.Fatalf("ordinary save %d failed with %d", i, code)
 		}
 	}
 	if got := len(s.Store.Snapshot().Balancers); got != requests {

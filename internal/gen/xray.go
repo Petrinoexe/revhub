@@ -131,6 +131,9 @@ func XrayConfig(st model.State, nodeID string) (map[string]any, error) {
 		}
 	}
 	inbounds = append(inbounds, tunnelInbounds...)
+	for _, probe := range BalancerProbes(st, nodeID) {
+		inbounds = append(inbounds, balancerProbeInbound(probe))
+	}
 
 	rules, err := buildRules(st, nodeID)
 	if err != nil {
@@ -495,13 +498,31 @@ func streamSettings(o streamOpts) (map[string]any, error) {
 	return ss, nil
 }
 
-// buildRules: api → системное правило инфры → правила модели → заглушка direct.
+// buildRules: api → физические probes → инфра → правила модели → direct.
 // Инфра-подсеть матчится ДО всех пользовательских правил: иначе общая
 // блокировка приватных IP или catch-all перехватили бы доступ к инфре (§5 ТЗ).
 func buildRules(st model.State, nodeID string) ([]any, error) {
 	rules := []any{map[string]any{
 		"type": "field", "inboundTag": []string{apiTag}, "outboundTag": apiTag,
 	}}
+	// Probe traffic must exercise its selected tunnel even for infra/DNS URLs.
+	probes := BalancerProbes(st, nodeID)
+	if len(probes) != len(balancerProbeTunnelIDs(st, nodeID)) {
+		return nil, fmt.Errorf("балансировщики: нет свободных loopback-портов для проверки туннелей")
+	}
+	for _, probe := range probes {
+		found := false
+		for _, tunnel := range st.Tunnels {
+			if tunnel.ID == probe.TunnelID && tunnel.Enabled && tunnel.FromNode == nodeID && (tunnel.Kind == model.TunnelVLESS || tunnel.Kind == model.TunnelWG || tunnel.Kind == model.TunnelWGReverse) {
+				rules = append(rules, map[string]any{"type": "field", "inboundTag": []string{probe.Tag}, "outboundTag": tunnel.Tag()})
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("балансировщики: проверяемый исходящий туннель %q недоступен на узле %s", probe.TunnelID, nodeID)
+		}
+	}
 	if addr, port := st.InfraDNSAddress(nodeID); addr != "" {
 		// Throne обращается прямо к dnsmasq. Порт 53 для остальных
 		// назначений по-прежнему обрабатывается перенаправлением.
@@ -580,13 +601,21 @@ func buildRules(st model.State, nodeID string) ([]any, error) {
 			rule["network"] = "tcp,udp"
 			catchAll = true
 		}
-		rules = append(rules, rule)
+		if strings.HasPrefix(r.Outbound, "bal:") {
+			expanded, err := compileBalancerRule(st, r, rule)
+			if err != nil {
+				return nil, err
+			}
+			rules = append(rules, expanded...)
+		} else {
+			rules = append(rules, rule)
+		}
 	}
 	// Сохранённые выходы клиентов и инбаундов используются только при
 	// отсутствии совпадения в явном списке маршрутов.
 	if tags := st.ValidTags(nodeID); len(tags) > 0 {
 		for _, c := range st.Clients {
-			if !c.Enabled || c.Expired() || c.Egress == "" || !tags[c.Egress] {
+			if !c.Enabled || c.Expired() || c.Egress == "" || strings.HasPrefix(c.Egress, "bal:") || !tags[c.Egress] {
 				continue
 			}
 			for _, in := range st.Inbounds {
@@ -605,7 +634,7 @@ func buildRules(st model.State, nodeID string) ([]any, error) {
 	}
 	if tags := st.ValidTags(nodeID); len(tags) > 0 {
 		for _, in := range st.Inbounds {
-			if !in.Enabled || in.NodeID != nodeID || in.Egress == "" || !tags[in.Egress] {
+			if !in.Enabled || in.NodeID != nodeID || in.Egress == "" || strings.HasPrefix(in.Egress, "bal:") || !tags[in.Egress] {
 				continue
 			}
 			rules = append(rules, map[string]any{
@@ -617,6 +646,9 @@ func buildRules(st model.State, nodeID string) ([]any, error) {
 		rules = append(rules, map[string]any{
 			"type": "field", "network": "tcp,udp", "outboundTag": model.TagDirect,
 		})
+	}
+	if activeBalancerOnNode(st, nodeID) {
+		tagRoutingRules(rules)
 	}
 	return rules, nil
 }

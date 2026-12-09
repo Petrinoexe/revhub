@@ -65,6 +65,8 @@ func main() {
 		cmdRender(os.Args[2:])
 	case "apply-local":
 		cmdApplyLocal(os.Args[2:])
+	case "apply-routes-file":
+		cmdApplyRoutesFile(os.Args[2:])
 	case "repair":
 		cmdRepair(os.Args[2:])
 	case "wg":
@@ -107,7 +109,8 @@ func usage() {
   revhub tls acme       --domain d --email e [--method http|dns] [--dns dns_cf]
   revhub passwd   [--state state.json] [--user admin] [--random --password-file f]
   revhub render   --node <id> [--state state.json] [--out out]
-  revhub apply-local [--node <id>] [--state state.json]
+  revhub apply-local [--node <id>] [--state state.json] [--routes-only | --allow-restart]
+  revhub apply-routes-file --candidate FILE [--config FILE] # root-only remote/rollback helper
   revhub repair   [--etc-dir /etc/revhub]   # юнит xray, sudo, применение конфига
   revhub wg       show interfaces | show <iface> latest-handshakes
   revhub restart  # перезапустить юнит панели (адрес берётся из состояния)
@@ -187,7 +190,8 @@ func cmdServe(args []string) {
 	if *tlsCert != "" && *tlsKey != "" {
 		scheme = "https"
 	}
-	srv.Mon.Start(context.Background()) // фоновый мониторинг узлов
+	srv.Mon.Start(context.Background())      // фоновый мониторинг узлов
+	srv.StartBalancers(context.Background()) // availability-only sticky failover; no startup HTTP blocking
 	log.Printf("revhub: панель %s://%s, состояние %s, артефакты %s/, мониторинг каждые %s",
 		scheme, listen, *statePath, *outDir, srv.Mon.Interval)
 	if scheme == "https" {

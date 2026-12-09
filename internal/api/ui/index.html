@@ -75,8 +75,9 @@
   .balancer-preview{padding:14px;margin-top:14px;min-width:0}
   .balancer-group{border-top:1px solid var(--bd);padding:10px 0;overflow-wrap:anywhere}
   .balancer-group summary{cursor:pointer;margin-bottom:8px}
-  .balancer-group .tbl{table-layout:fixed}
-  .balancer-group .tbl td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+  .balancer-preview .tbl{table-layout:fixed}
+  .balancer-preview .tbl td,.balancer-preview .tbl th{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+  .balancer-preview .pill{white-space:normal}
   #balancer-error{color:var(--err)}
   @media(max-width:950px){.balancer-layout{grid-template-columns:minmax(0,1fr)}}
 </style>
@@ -191,7 +192,8 @@ let routeCategories;
 let applyPoll;
 let LOCAL_NODE = '', PANEL_TLS = false;
 const OPEN = new Set();   // ключи раскрытых карточек
-const BAL = {draft:null, base:null, preview:null, previewLoading:false, previewRequest:0, loaded:false, loading:false, loadError:'', busy:false, error:'', notice:''};
+const BAL = {draft:null, base:null, preview:null, previewLoading:false, previewRequest:0, loaded:false, loading:false, loadError:'', busy:false, error:'', notice:'', routingAvailable:false, activeIDs:[], automaticFailoverAvailable:false,
+  health:null, healthLoading:false, healthRequest:0, healthError:'', listRevision:0};
 
 async function api(path, opt){
   const r = await fetch(path, opt);
@@ -245,7 +247,12 @@ function plural(n, one, few, many){
 }
 function nodeLabel(id){ const n=(ST.nodes||[]).find(x=>x.id===id); return n?(n.name||n.id):(id||'—'); }
 function outboundOptions(nodeId){
-  return ['direct','block', ...(ST.tunnels||[]).filter(x=>x.enabled && (!nodeId || x.from_node_id===nodeId)).map(x=>'tun:'+x.name)];
+  return ['direct','block', ...(ST.tunnels||[]).filter(x=>x.enabled && (!nodeId || x.from_node_id===nodeId)).map(x=>'tun:'+x.name),
+    ...(ST.balancers||[]).filter(b=>!nodeId || b.node_id===nodeId).map(b=>'bal:'+b.id)];
+}
+function outboundLabel(tag){
+  const b = (ST.balancers||[]).find(b=>'bal:'+b.id===tag);
+  return b ? `Балансировщик: ${b.name||b.id} · ${b.id}` : tag;
 }
 function inboundChoices(nodeId){
   return [
@@ -257,17 +264,26 @@ function memberOptions(r, kind){
   if(kind==='users') return (ST.clients||[]).filter(c=>c.email).map(c=>[c.email,c.email]);
   if(kind==='route-inbounds'){
     const tunnel = (ST.tunnels||[]).find(t=>'tun:'+t.name===r.outbound && t.enabled);
-    return inboundChoices(r.node_id || tunnel?.from_node_id);
+    const balancer = (ST.balancers||[]).find(b=>'bal:'+b.id===r.outbound);
+    return inboundChoices(r.node_id || balancer?.node_id || tunnel?.from_node_id);
   }
   return (ST.inbounds||[]).map(x=>[x.id, `${x.name || x.tag || x.id} (${x.kind==='wireguard'?'WireGuard':'VLESS'})`]);
 }
 
+async function selectTab(tab){
+  const changed = TAB!==tab;
+  TAB = tab;
+  render();
+  // Routes may have been saved since the last visit. Read only the pool API;
+  // never reload /api/state over drafts on other tabs.
+  if(changed && tab==='balancers' && BAL.loaded && !BAL.loading) await loadBalancers();
+}
 function render(){
   const globalSave = document.getElementById('global-save');
   globalSave.disabled = TAB==='balancers';
   globalSave.title = TAB==='balancers' ? 'Используйте кнопку сохранения в форме балансировщика' : '';
   document.getElementById('nav').innerHTML = TABS.map(([k,l])=>
-    `<button class="${k===TAB?'on':''}" onclick="TAB='${k}';render()">${l}</button>`).join('');
+    `<button class="${k===TAB?'on':''}" onclick="selectTab('${k}')">${l}</button>`).join('');
   const st = document.getElementById('status');
   st.textContent = ST ? `${plural((ST.nodes||[]).length,'узел','узла','узлов')} · ${plural((ST.tunnels||[]).length,'туннель','туннеля','туннелей')} · ${plural((ST.clients||[]).length,'клиент','клиента','клиентов')} · ${plural((ST.routes||[]).length,'правило','правила','правил')}` : 'загрузка…';
   const v = document.getElementById('view');
@@ -287,16 +303,23 @@ function render(){
   renderList(v);
 }
 
-// ---------- балансировщики: отдельное сохранение без применения
+// ---------- балансировщики: отдельный CRUD; активация только обычным маршрутом
 
 function balancerConfig(b){
-  return {name:b.name||'', node_id:b.node_id||'', primary_tunnel_ids:[...(b.primary_tunnel_ids||[])], fallback_tunnel_id:b.fallback_tunnel_id||''};
+  return {name:b.name||'', node_id:b.node_id||'', primary_tunnel_ids:[...(b.primary_tunnel_ids||[])], fallback_tunnel_id:b.fallback_tunnel_id||'',
+    ...((b.probe_urls||[]).length ? {probe_urls:[...b.probe_urls]} : {})};
 }
 function balancerSignature(b){
   return JSON.stringify(balancerConfig(b));
 }
 function balancerDirty(){
-  return !!BAL.draft && (!BAL.base || balancerSignature(BAL.draft)!==balancerSignature(BAL.base));
+  const d = BAL.draft;
+  if(!d) return false;
+  const signature = balancerSignature(d);
+  // A list refresh can reveal a different saved configuration while the editor
+  // stays intact. Never present results for that old draft as current.
+  const saved = d.id && (ST.balancers||[]).find(b=>b.id===d.id);
+  return !BAL.base || signature!==balancerSignature(BAL.base) || (!!d.id && (!saved || signature!==balancerSignature(saved)));
 }
 function balancerTunnels(nodeId){
   return (ST.tunnels||[]).filter(t=>t.enabled && t.from_node_id===nodeId);
@@ -305,18 +328,31 @@ function balancerTunnelLabel(id){
   const t = (ST.tunnels||[]).find(t=>t.id===id);
   return t ? `${t.name||t.id} · ${t.id}` : (id||'—');
 }
+function balancerActive(id){
+  return BAL.activeIDs.includes(id);
+}
 function acceptBalancers(j){
   if(!j || !Array.isArray(j.balancers)) throw new Error('Сервер не вернул список балансировщиков');
+  const wasActive = balancerActive(BAL.draft?.id);
   // Never replace ST: other tabs may contain unsaved core configuration.
   ST.balancers = j.balancers;
+  BAL.listRevision++;
+  BAL.routingAvailable = j.routing_available===true;
+  BAL.activeIDs = Array.isArray(j.active_balancer_ids) ? [...j.active_balancer_ids] : [];
+  if(BAL.draft && wasActive!==balancerActive(BAL.draft.id)) invalidateBalancerPreview();
+  BAL.automaticFailoverAvailable = j.automatic_failover_available===true;
+  if(j.apply){ APPLY = j.apply; renderApplyBar(); if(APPLY.running) waitApply(); }
 }
 async function loadBalancers(){
   if(BAL.loading || BAL.busy) return;
+  const revision = BAL.listRevision;
   BAL.loading = true; BAL.loadError = '';
   try{
-    acceptBalancers(await api('/api/balancers'));
+    const response = await api('/api/balancers');
+    if(revision!==BAL.listRevision) return;
+    acceptBalancers(response);
     BAL.loaded = true;
-  }catch(e){ BAL.loadError = e.message; }
+  }catch(e){ if(revision===BAL.listRevision) BAL.loadError = e.message; }
   finally{
     BAL.loading = false;
     if(TAB==='balancers') render();
@@ -348,6 +384,11 @@ function balancerName(value){
   if(!BAL.draft || BAL.busy) return;
   BAL.draft.name = value;
   // Do not re-render the editor on input: preserve focus and cursor position.
+  balancerChanged();
+}
+function balancerProbeURLs(value){
+  if(!BAL.draft || BAL.busy) return;
+  BAL.draft.probe_urls = value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   balancerChanged();
 }
 function balancerNode(el){
@@ -408,8 +449,12 @@ function renderBalancerFeedback(){
   const createButton = document.getElementById('balancer-new');
   if(createButton) createButton.disabled = BAL.busy || !BAL.loaded || !(ST.nodes||[]).length;
   const previewButton = document.getElementById('balancer-preview-button');
-  if(previewButton) previewButton.disabled = BAL.busy || BAL.previewLoading || !BAL.draft?.id || balancerDirty();
+  if(previewButton){
+    previewButton.disabled = BAL.busy || BAL.previewLoading || !BAL.draft?.id || balancerDirty();
+    previewButton.textContent = (BAL.preview?.mode==='sticky' || balancerActive(BAL.draft?.id)) ? 'Обновить sticky-назначения' : 'Предпросмотр распределения';
+  }
   renderBalancerPreview();
+  renderBalancerHealth();
 }
 function validateBalancer(){
   const d = BAL.draft;
@@ -420,6 +465,12 @@ function validateBalancer(){
   if(d.primary_tunnel_ids.includes(d.fallback_tunnel_id)) return 'Резервный туннель не может быть основным.';
   const available = new Set(balancerTunnels(d.node_id).map(t=>t.id));
   if([...d.primary_tunnel_ids,d.fallback_tunnel_id].some(id=>!available.has(id))) return 'Все выбранные туннели должны быть включены и иметь From на выбранном узле.';
+  for(const value of d.probe_urls||[]){
+    try{
+      const url = new URL(value);
+      if(!['http:','https:'].includes(url.protocol) || url.username || url.password) return 'URL проверки: только HTTP/HTTPS без имени пользователя и пароля.';
+    }catch(e){ return 'Некорректный URL проверки: укажите HTTP/HTTPS URL без пароля.'; }
+  }
   return '';
 }
 async function saveBalancer(){
@@ -439,7 +490,10 @@ async function saveBalancer(){
     if(!saved) throw new Error('Сервер не вернул сохранённый балансировщик. Повторно откройте вкладку перед следующим сохранением.');
     BAL.draft = {id:saved.id, ...balancerConfig(saved)};
     BAL.base = balancerConfig(saved);
-    BAL.notice = 'Балансировщик сохранён. Xray и конфиги клиентов не изменены.';
+    if(balancerActive(saved.id) && !response.apply) await refreshApply();
+    BAL.notice = balancerActive(saved.id)
+      ? 'Настройки активного балансировщика сохранены. Проверьте статус применения в шапке; UUID и ключи клиентов не пересоздаются.'
+      : 'Балансировщик сохранён, но не подключён к маршрутам. Применение не запускалось; UUID и ключи клиентов не меняются.';
   }catch(e){ BAL.error = 'Не сохранилось: '+e.message; }
   finally{ BAL.busy = false; if(TAB==='balancers') render(); }
 }
@@ -458,6 +512,7 @@ async function deleteBalancer(i){
 }
 function invalidateBalancerPreview(){
   BAL.preview = null; BAL.previewLoading = false; BAL.previewRequest++;
+  BAL.health = null; BAL.healthLoading = false; BAL.healthRequest++; BAL.healthError = '';
 }
 async function previewBalancer(){
   if(BAL.busy || BAL.previewLoading || !BAL.draft) return;
@@ -472,44 +527,140 @@ async function previewBalancer(){
     const p = await api('/api/balancers/'+encodeURIComponent(id)+'/preview');
     // Typing, switching forms, or saving invalidates even an in-flight response.
     if(request!==BAL.previewRequest || !BAL.draft || BAL.draft.id!==id || balancerDirty() || signature!==balancerSignature(BAL.draft)) return;
-    if(!p || p.balancer_id!==id || p.mode!=='preview' || p.routing_enabled!==false) throw new Error('Сервер не вернул безопасный предпросмотр этапа 1');
+    const initial = p?.mode==='preview' && p.routing_enabled===false;
+    const sticky = p?.mode==='sticky' && typeof p.routing_enabled==='boolean' && p.active===p.routing_enabled;
+    if(!p || p.balancer_id!==id || (!initial && !sticky)) throw new Error('Сервер не вернул первоначальный предпросмотр или постоянные sticky-назначения');
     BAL.preview = p;
   }catch(e){ if(request===BAL.previewRequest) BAL.error = 'Предпросмотр недоступен: '+e.message; }
   finally{
     if(request===BAL.previewRequest){ BAL.previewLoading = false; renderBalancerFeedback(); }
   }
 }
+function balancerClientTable(clients, sticky){
+  if(!clients?.length) return '<div class="mut">В этой группе нет клиентов.</div>';
+  const tunnel = id=>id==='block' ? 'block (заблокирован)' : (id ? balancerTunnelLabel(id) : '—');
+  return `<table class="tbl"><thead><tr><th scope="col">Клиент / email</th><th scope="col">Стабильный ID</th><th scope="col">Состояние</th>${sticky?'<th scope="col">Домашний туннель</th><th scope="col">Эффективный туннель</th>':''}</tr></thead><tbody>${clients.map(c=>`<tr><td>${esc(c.email||'без email')}</td><td><code>${esc(c.id)}</code></td><td>${!c.enabled?'<span class="pill">выключен</span>':'<span class="pill">включён</span>'} ${c.expired?'<span class="pill">срок истёк</span>':''}</td>${sticky?`<td>${esc(tunnel(c.primary_tunnel_id))}</td><td>${esc(tunnel(c.effective_tunnel_id))}</td>`:''}</tr>`).join('')}</tbody></table>`;
+}
 function renderBalancerPreview(){
   const el = document.getElementById('balancer-preview');
   if(!el) return;
   const d = BAL.draft, p = BAL.preview;
-  let html = '<h2>Предпросмотр первоначального распределения</h2>';
-  html += '<div class="hint">Только чтение сохранённой конфигурации, не активная маршрутизация. Показаны все клиенты, прикреплённые к включённым инбаундам выбранного узла, в том числе выключенные и истёкшие с пометкой. Каждый clientID учитывается один раз. Резерв в первоначальном распределении — всегда 0 клиентов.</div>';
+  const sticky = p ? p.mode==='sticky' : balancerActive(d?.id);
+  let html = `<h2>${sticky?'Постоянные назначения · sticky':'Предпросмотр первоначального распределения'}</h2>`;
+  html += sticky
+    ? '<div class="hint">Это сохранённые желаемые назначения, а не доказательство передачи трафика. Проверяйте статус применения в шапке: ошибка применения не доказывает, что трафик идёт по показанному туннелю. «Назначено домой» — постоянная группа; «Сейчас» — эффективный выход после отказа. Каждый clientID учитывается один раз в основных, резерве или блокировке. Автоматического возврата нет.</div>'
+    : '<div class="hint">Только чтение сохранённой конфигурации, не активная маршрутизация. Показаны все клиенты, прикреплённые к включённым инбаундам выбранного узла, в том числе выключенные и истёкшие с пометкой. Каждый clientID учитывается один раз. Резерв в первоначальном распределении — всегда 0 клиентов.</div>';
+  if(p?.mode==='sticky' && !p.routing_enabled) html += '<div class="hint">Назначения сохранены от прежней активации, но пул сейчас не подключён к маршрутам. Эта таблица не означает передачу трафика через него.</div>';
   if(!d) html += '<div class="mut">Выберите сохранённый балансировщик, чтобы запросить предпросмотр.</div>';
   else if(!d.id || balancerDirty()) html += '<div class="mut">Сначала сохраните балансировщик. Предпросмотр несохранённого черновика не выполняется; предыдущий результат скрыт.</div>';
-  else if(BAL.previewLoading) html += '<div class="mut" role="status">Получаю предпросмотр по сохранённым настройкам…</div>';
-  else if(!p || p.balancer_id!==d.id) html += '<div class="mut">Нажмите «Предпросмотр распределения», чтобы прочитать первоначальное распределение по сохранённым настройкам.</div>';
+  else if(BAL.previewLoading) html += '<div class="mut" role="status">Получаю назначения по сохранённым настройкам…</div>';
+  else if(!p || p.balancer_id!==d.id) html += '<div class="mut">Нажмите кнопку распределения в форме, чтобы прочитать назначения по сохранённым настройкам.</div>';
   else{
-    html += `<div class="row"><span class="pill">Узел: ${esc(nodeLabel(p.node_id))}</span><span class="pill">Всего клиентов: ${esc(p.total_clients)}</span><span class="pill">Маршрутизация не подключена</span></div>`;
+    html += `<div class="row"><span class="pill">Узел: ${esc(nodeLabel(p.node_id))}</span><span class="pill">Всего клиентов: ${esc(p.total_clients)}</span><span class="pill">${p.routing_enabled?'Подключён к сохранённым маршрутам':'Маршрутизация не подключена'}</span></div>`;
     if(!p.total_clients) html += '<div class="hint">Нет клиентов, прикреплённых к включённым инбаундам этого узла.</div>';
-    html += (p.groups||[]).map(g=>`<details class="balancer-group" open><summary><strong>${esc(g.tunnel_name||g.tunnel_id)}</strong> · ${esc(plural(g.count,'клиент','клиента','клиентов'))} · <code>${esc(g.tunnel_id)}</code></summary>
-      ${(g.clients||[]).length ? `<table class="tbl"><thead><tr><th scope="col">Клиент / email</th><th scope="col">Стабильный ID</th><th scope="col">Состояние</th></tr></thead><tbody>${g.clients.map(c=>`<tr><td>${esc(c.email||'без email')}</td><td><code>${esc(c.id)}</code></td><td>${!c.enabled?'<span class="pill">выключен</span>':'<span class="pill">включён</span>'} ${c.expired?'<span class="pill">срок истёк</span>':''}</td></tr>`).join('')}</tbody></table>` : '<div class="mut">В этой группе нет клиентов.</div>'}
-    </details>`).join('');
-    if(p.fallback) html += `<div class="balancer-group" data-balancer-fallback><strong>Резерв: ${esc(p.fallback.tunnel_name||p.fallback.tunnel_id)}</strong> · 0 клиентов · <code>${esc(p.fallback.tunnel_id)}</code><div class="hint">Не участвует в первоначальном распределении. Автоматическое переключение на этапе 1 не включено.</div></div>`;
+    html += (p.groups||[]).map(g=>`<details class="balancer-group" open><summary><strong>${esc(g.tunnel_name||g.tunnel_id)}</strong> · ${sticky?'Сейчас: ':''}${esc(plural(g.count,'клиент','клиента','клиентов'))} · <code>${esc(g.tunnel_id)}</code>${sticky?` · Назначено домой: ${esc(g.assigned_count)}`:''}</summary>
+      ${balancerClientTable(g.clients,sticky)}</details>`).join('');
+    if(p.fallback) html += `<details class="balancer-group" data-balancer-fallback open><summary><strong>Резерв: ${esc(p.fallback.tunnel_name||p.fallback.tunnel_id)}</strong> · ${esc(plural(p.fallback.count,'клиент','клиента','клиентов'))} · <code>${esc(p.fallback.tunnel_id)}</code></summary><div class="hint">${sticky?'Только после отказа основного. Выбранный резерв не означает, что он готов: смотрите здоровье туннеля.':'Не участвует в первоначальном распределении; пул ещё не подключён к маршрутам.'}</div>${balancerClientTable(p.fallback.clients,sticky)}</details>`;
+    if(sticky) html += `<details class="balancer-group" data-balancer-blocked open><summary><strong>Заблокированы</strong> · ${esc(plural((p.blocked_clients||[]).length,'клиент','клиента','клиентов'))}</summary>${balancerClientTable(p.blocked_clients,true)}</details>`;
   }
   el.innerHTML = html;
 }
+function balancerHealthReady(){
+  return !!BAL.draft?.id && !balancerDirty();
+}
+function balancerCanReturn(primaryIDs=[]){
+  const d = BAL.draft, h = BAL.health;
+  if(!balancerHealthReady() || BAL.busy || BAL.healthLoading || BAL.healthError || !balancerActive(d.id) || !h?.enabled || h.balancer_id!==d.id) return false;
+  const ids = primaryIDs.length ? primaryIDs : d.primary_tunnel_ids;
+  return ids.length>0 && ids.every(id=>d.primary_tunnel_ids.includes(id) && h.checks.some(c=>c.tunnel_id===id && c.state==='healthy' && c.alive===true && (c.failures??0)===0 && (c.error??'')===''));
+}
+async function returnBalancer(primaryIDs=[]){
+  if(!balancerCanReturn(primaryIDs)) return;
+  if(!confirm('Вернуть '+(primaryIDs.length?'выбранные группы':'все группы')+' на домашние туннели? Внешний IP может измениться. Изменение затронет новые соединения; уже открытые могут остаться на резерве до завершения. Сервер повторно проверит здоровье домашних туннелей.')) return;
+  const id = BAL.draft.id, signature = balancerSignature(BAL.draft);
+  BAL.busy = true; BAL.error = ''; BAL.notice = '';
+  BAL.preview = null; BAL.previewLoading = false; BAL.previewRequest++;
+  renderBalancerFeedback();
+  let accepted = false;
+  try{
+    const response = await api('/api/balancers/'+encodeURIComponent(id)+'/return', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({primary_tunnel_ids:[...primaryIDs]})});
+    acceptBalancers(response);
+    if(!response.apply) await refreshApply();
+    accepted = true;
+    BAL.notice = 'Возврат принят сервером. Перечитываю сохранённые назначения; проверьте статус применения в шапке. Автоматического возврата нет.';
+  }catch(e){ BAL.error = 'Возврат не выполнен: '+e.message; }
+  finally{ BAL.busy = false; if(TAB==='balancers') render(); }
+  if(accepted && BAL.draft?.id===id && !balancerDirty() && signature===balancerSignature(BAL.draft)) await previewBalancer();
+}
+async function loadBalancerHealth(check=false){
+  if(BAL.busy || BAL.healthLoading || !balancerHealthReady()) return;
+  if(check && (!balancerActive(BAL.draft.id) || !BAL.automaticFailoverAvailable || BAL.health?.enabled===false)) return;
+  const id = BAL.draft.id, signature = balancerSignature(BAL.draft), request = ++BAL.healthRequest;
+  BAL.healthLoading = true; BAL.healthError = '';
+  if(check) BAL.busy = true;
+  renderBalancerFeedback();
+  let checked = false;
+  try{
+    const h = await api('/api/balancers/'+encodeURIComponent(id)+(check?'/check':'/health'), check?{method:'POST'}:undefined);
+    if(request!==BAL.healthRequest || BAL.draft?.id!==id || balancerDirty() || signature!==balancerSignature(BAL.draft)) return;
+    if(!h || h.balancer_id!==id || !Array.isArray(h.checks)) throw new Error('Сервер не вернул здоровье выбранного балансировщика');
+    BAL.health = h;
+    if(check){ await refreshApply(); checked = true; }
+  }catch(e){ if(request===BAL.healthRequest) BAL.healthError = 'Здоровье недоступно: '+e.message; }
+  finally{
+    if(check) BAL.busy = false;
+    if(request===BAL.healthRequest){ BAL.healthLoading = false; renderBalancerFeedback(); }
+  }
+  // An explicit health round may have changed the persisted effective target.
+  // Read desired assignments and the normal Apply report, never save core state.
+  if(checked && request===BAL.healthRequest && BAL.draft?.id===id && !balancerDirty() && signature===balancerSignature(BAL.draft)) await previewBalancer();
+}
+function renderBalancerHealth(){
+  const el = document.getElementById('balancer-health');
+  if(!el) return;
+  const d = BAL.draft, h = BAL.health, ready = balancerHealthReady();
+  const disabled = !ready || BAL.busy || BAL.healthLoading;
+  const checkDisabled = disabled || !balancerActive(d?.id) || !BAL.automaticFailoverAvailable || h?.enabled===false;
+  let html = `<h2>Здоровье туннелей</h2><div class="hint">Последний статус из кэша контроллера: обновление статуса не запускает сетевые проверки. Это проверка выхода через туннель, не SSH узла и не измерение скорости. Обновляйте вручную; фоновые проверки выполняет сервер. Автоматического возврата нет.</div>
+    <div class="row"><button id="balancer-health-refresh" class="b" onclick="loadBalancerHealth()" ${disabled?'disabled':''}>Обновить статус (кэш)</button><button id="balancer-health-check" class="b" onclick="loadBalancerHealth(true)" ${checkDisabled?'disabled':''}>Проверить сейчас</button>
+      <button id="balancer-return-all" class="b" onclick="returnBalancer()" ${balancerCanReturn()?'':'disabled'}>Вернуть все группы домой</button></div>
+    <div class="hint">Ручной возврат требует, чтобы последняя проверка была успешна: без ошибок и неудач подряд. Состояние «Работает» может сохраняться до порога автопереключения и само по себе не разрешает возврат. Для возврата всех групп должны быть здоровы все основные; отдельную здоровую группу можно вернуть кнопкой в таблице. Сервер проверяет здоровье повторно.</div>`;
+  if(!d) html += '<div class="mut">Выберите сохранённый пул.</div>';
+  else if(!ready) html += '<div class="mut">Сначала сохраните балансировщик. Статус другого черновика скрыт.</div>';
+  else{
+    if(BAL.healthLoading) html += '<div class="hint" role="status">Получаю здоровье… Проверка может занять несколько секунд.</div>';
+    if(BAL.healthError) html += `<div class="balancer-message" role="alert">${esc(BAL.healthError)}</div>`;
+    if(!h || h.balancer_id!==d.id) html += '<div class="mut">Статус ещё не получен. Нажмите «Обновить статус (кэш)».</div>';
+    else{
+      html += `<div class="hint">${h.enabled && h.automatic_failover?'Автопереключение включено':'Автопереключение выключено'} · Интервал: ${esc(h.interval_seconds)} с · Порог отказа: ${esc(h.failure_threshold)}</div>${h.reason?`<div class="hint">${esc(h.reason)}</div>`:''}`;
+      const reserve = h.checks.find(c=>c.tunnel_id===d.fallback_tunnel_id);
+      const reserveReady = h.enabled && reserve?.state==='healthy' && reserve.alive===true;
+      html += `<div class="pill ${reserveReady?'ok':'err'}">${reserveReady?'Резерв готов по последней проверке':'Резерв не готов или его работоспособность не подтверждена'}</div>`;
+      html += `<table class="tbl"><thead><tr><th>Туннель</th><th>Последнее состояние</th><th>Неудач подряд</th><th>Последняя проверка</th><th>Ошибка</th><th>Ручной возврат</th></tr></thead><tbody>${h.checks.map(c=>`<tr><td>${esc(balancerTunnelLabel(c.tunnel_id))}${c.tunnel_id===d.fallback_tunnel_id?' (резерв)':''}</td><td>${!h.enabled?'Не проверяется':c.state==='healthy' && c.alive?'Работает':c.state==='failed'?'Отказ':'Неизвестно'}</td><td>${esc(c.failures)}</td><td>${esc(c.last_check||'ещё не проверялся')}</td><td>${esc(c.error||'—')}</td><td>${d.primary_tunnel_ids.includes(c.tunnel_id)?`<button class="b" onclick="returnBalancer(${esc(JSON.stringify([c.tunnel_id]))})" ${balancerCanReturn([c.tunnel_id])?'':'disabled'}>Вернуть группу</button>`:'—'}</td></tr>`).join('')}</tbody></table>`;
+    }
+  }
+  el.innerHTML = html;
+  // Keep the state explicit for programmatic updates and accessibility.
+  const refresh = document.getElementById('balancer-health-refresh'), checkButton = document.getElementById('balancer-health-check'), returnButton = document.getElementById('balancer-return-all');
+  if(refresh) refresh.disabled = disabled;
+  if(checkButton) checkButton.disabled = checkDisabled;
+  if(returnButton) returnButton.disabled = !balancerCanReturn();
+}
 function renderBalancers(v){
   const rows = ST.balancers||[], d = BAL.draft;
-  v.innerHTML = `<div class="card balancer-banner" role="note">Этап 1: настройки и предпросмотр. Балансировщик ещё не подключается к маршрутам. Сохранение не применяет Xray и не меняет конфиги клиентов</div>
-    <div class="hint">Распределение — только по равному количеству клиентов, без скорости и нагрузки. Используйте кнопку сохранения в форме балансировщика. Несохранённые изменения других вкладок не применяются.</div>
+  v.innerHTML = `<div class="card balancer-banner" role="note">${!BAL.loaded ? 'Загрузка возможностей сервера…' : BAL.routingAvailable
+      ? 'Этап 2: постоянные назначения (sticky), резерв только при отказе и ручной возврат. Само создание пула не подключает маршруты.'
+      : 'Маршрутизация балансировщиков недоступна на этом сервере. Доступны настройки и первоначальный предпросмотр.'}
+      ${BAL.automaticFailoverAvailable ? '<div>Автоматическое переключение при подтверждённом отказе поддерживается сервером. Фактическое включение проверяйте в здоровье выбранного пула; автоматического возврата нет.</div>' : ''}</div>
+    <div class="hint">Создайте пул → откройте «Маршруты» → выберите балансировщик как исходящий в нужном правиле (условия и порядок сохраняются) → нажмите «Сохранить» → проверьте статус применения в шапке → просмотрите sticky-назначения и здоровье туннелей.</div>
+    <div class="hint">Первоначально и для новых клиентов — равное количество, без скорости и нагрузки. Существующие назначения сохраняются: постоянное равенство после удаления клиентов не гарантируется. Используйте кнопку сохранения в форме балансировщика. Несохранённые изменения других вкладок не применяются.</div>
     <div id="balancer-error" class="balancer-message" role="alert"></div><div id="balancer-notice" class="balancer-message" role="status"></div>
     <div class="balancer-layout"><section id="balancer-list" aria-label="Сохранённые балансировщики">
-      <div class="row"><h2 style="margin:0;flex:1">Балансировщики</h2><button id="balancer-new" class="b" data-balancer-action onclick="editBalancer()" ${!BAL.loaded || !(ST.nodes||[]).length || BAL.busy?'disabled':''}>+ Создать балансировщик</button></div>
+      <div class="row"><h2 style="margin:0;flex:1">Балансировщики</h2><button class="b" data-balancer-action onclick="loadBalancers()" ${BAL.busy || BAL.loading?'disabled':''}>Обновить список</button><button id="balancer-new" class="b" data-balancer-action onclick="editBalancer()" ${!BAL.loaded || !(ST.nodes||[]).length || BAL.busy?'disabled':''}>+ Создать балансировщик</button></div>
       ${!(ST.nodes||[]).length?'<div class="hint">Нет узлов. Сначала добавьте и сохраните узел во вкладке «Узлы».</div>':''}
       ${!BAL.loaded ? `<div class="hint">${BAL.loadError ? 'Не удалось загрузить балансировщики: '+esc(BAL.loadError)+' <button class="b" onclick="loadBalancers()">Повторить</button>' : 'Загрузка балансировщиков…'}</div>` :
         !rows.length ? '<div class="mut">Балансировщиков пока нет.</div>' : rows.map((b,i)=>`<article class="card balancer-item">
-          <h3>${esc(b.name||b.id)}</h3><div class="mut">ID: <code>${esc(b.id)}</code></div>
+          <h3>${esc(b.name||b.id)}</h3><div class="mut">ID: <code>${esc(b.id)}</code></div><div class="pill">${balancerActive(b.id)?'Подключён к сохранённым маршрутам':'Не подключён к маршрутам'}</div>
           <dl><dt>Узел</dt><dd>${esc(nodeLabel(b.node_id))}</dd><dt>Основные</dt><dd>${esc((b.primary_tunnel_ids||[]).map(balancerTunnelLabel).join(', ')||'—')}</dd>
             <dt>Резервный</dt><dd>${esc(balancerTunnelLabel(b.fallback_tunnel_id))}</dd></dl>
           <div class="row" style="margin:0"><button class="b" data-balancer-action onclick="editBalancer(${i})">Редактировать</button><button class="b" data-balancer-action onclick="deleteBalancer(${i})">Удалить</button></div>
@@ -522,11 +673,13 @@ function renderBalancers(v){
           <div class="f"><label for="balancer-node">Входной узел</label><select id="balancer-node" name="node_id" required onchange="balancerNode(this)"><option value="">Выберите узел</option>${(ST.nodes||[]).map(n=>`<option value="${esc(n.id)}" ${n.id===d.node_id?'selected':''}>${esc(n.name||n.id)}</option>`).join('')}</select></div>
           <div class="f wide"><label id="balancer-primary-label">Основные туннели</label><div id="balancer-primary" class="balancer-primary" role="group" aria-labelledby="balancer-primary-label"></div></div>
           <div class="f wide"><label for="balancer-fallback">Резервный туннель (отдельно от основных)</label><select id="balancer-fallback" name="fallback_tunnel_id" required onchange="balancerFallback(this.value)"></select></div>
+          <div class="f wide"><label for="balancer-probe-urls">HTTP/HTTPS URL проверки (по одному на строку, необязательно)</label><textarea id="balancer-probe-urls" name="probe_urls" oninput="balancerProbeURLs(this.value)" placeholder="Пусто — стандартные проверки сервера">${esc((d.probe_urls||[]).join('\n'))}</textarea><div class="hint">Административные адреса проверки интернета через туннель, без логинов и паролей. Это не измерение скорости и не SSH-проверка узла.</div></div>
         </div><div class="hint">Доступны только включённые туннели, у которых From — выбранный узел. Выбор хранится по стабильному ID, а не имени туннеля. Для основных и резерва нужны разные туннели.</div>
         <div id="balancer-dirty" class="hint" role="status"></div><div class="row" style="margin:0"><button class="b p" type="submit">Сохранить балансировщик</button>
           <button class="b" type="button" id="balancer-preview-button" onclick="previewBalancer()">Предпросмотр распределения</button>
           <button class="b" type="button" data-balancer-action onclick="cancelBalancer()">Отменить черновик</button></div></fieldset></form>`}
-    </section></div><section id="balancer-preview" class="card balancer-preview" aria-label="Предпросмотр первоначального распределения"></section>`;
+    </section></div><section id="balancer-preview" class="card balancer-preview" aria-label="Распределение клиентов"></section>
+    <section id="balancer-health" class="card balancer-preview" aria-label="Здоровье туннелей"></section>`;
   renderBalancerChoices(); renderBalancerFeedback();
   if(!BAL.loaded && !BAL.loading && !BAL.loadError) loadBalancers();
 }
@@ -538,8 +691,11 @@ function renderApplyBar(){
   if(!el) return;
   if(!APPLY){ el.textContent = ''; el.className = 'pill'; return; }
   const bad = (APPLY.nodes||[]).filter(n=>!n.ok && !n.skipped);
+  const skipped = (APPLY.nodes||[]).filter(n=>n.skipped).length;
   if(APPLY.running){ el.textContent = '⟳ применяю…'; el.className = 'pill run'; }
   else if(bad.length){ el.textContent = `✗ не применилось: ${bad.length} · подробности`; el.className = 'pill err'; }
+  else if(skipped && skipped===APPLY.nodes.length){ el.textContent = 'Применение пропущено'; el.className = 'pill'; }
+  else if(skipped){ el.textContent = `✓ применено: ${APPLY.nodes.length-skipped} · пропущено: ${skipped}`; el.className = 'pill ok'; }
   else if((APPLY.nodes||[]).length){ el.textContent = '✓ применено'; el.className = 'pill ok'; }
   else { el.textContent = ''; el.className = 'pill'; }
 }
@@ -596,8 +752,13 @@ async function pollApply(){
     await new Promise(r=>setTimeout(r,1000));
   }
   const bad = ((APPLY&&APPLY.nodes)||[]).filter(n=>!n.ok && !n.skipped);
+  const skipped = ((APPLY&&APPLY.nodes)||[]).filter(n=>n.skipped).length;
   if(bad.length){
     toast('применено не всё:\n' + bad.map(n=>`${n.name||n.node_id}: ${n.err}`).join('\n'), true);
+  } else if(skipped && skipped===APPLY.nodes.length){
+    toast('Применение пропущено');
+  } else if(skipped){
+    toast(`применено: ${APPLY.nodes.length-skipped} · пропущено: ${skipped}`);
   } else if(APPLY && !APPLY.running){
     toast('применено ✓');
   }
@@ -607,8 +768,8 @@ async function applyNode(i){
   const n = ST.nodes[i];
   toast('применяю конфиг на ' + (n.name||n.id) + '…');
   try{
-    await api('/api/apply', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({node:n.id})});
-    toast('применено на ' + (n.name||n.id));
+    const result = await api('/api/apply', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({node:n.id})});
+    toast((result.node && result.node.skipped ? 'Применение пропущено на ' : 'применено на ') + (n.name||n.id));
   }catch(e){ toast('не применилось:\n'+e.message, true); }
   await load(); refreshApply();
 }
@@ -810,7 +971,7 @@ function cell(tab,i,r,f){
   if(f.outbound){
     const opts = outboundOptions(r.node_id);
     if(val && !opts.includes(val)) opts.push(val);
-    return `<select ${on}>${opts.map(o=>`<option ${o===val?'selected':''} value="${esc(o)}">${esc(o)}</option>`).join('')}</select>`;
+    return `<select ${on}>${opts.map(o=>`<option ${o===val?'selected':''} value="${esc(o)}">${esc(outboundLabel(o))}</option>`).join('')}</select>`;
   }
   if(f.egress){
     // Клиенты WireGuard выходят либо NAT'ом этого узла, либо в туннель отсюда;
@@ -1314,6 +1475,7 @@ function renderCheck(v){
     <select id="cuser" aria-label="Пользователь" style="width:auto;max-width:100%"><option value="">Любой пользователь</option>${memberOptions({},'users').map(([value,label])=>`<option value="${esc(value)}">${esc(label)}</option>`).join('')}</select>
     <input id="cdomain" placeholder="домен" style="width:190px">
     <input id="cip" placeholder="IP" style="width:140px">
+    <label for="csource" class="mut">Source IP (WireGuard, необязательно)</label><input id="csource" aria-label="Source IP для WireGuard (необязательно)" placeholder="10.88.0.2" style="width:140px">
     <input id="cport" placeholder="порт" style="width:80px">
     <select id="cnet" style="width:auto"><option value="">—</option><option>tcp</option><option>udp</option></select>
     <button class="b p" onclick="checkRoute()">Проверить</button>
@@ -1332,6 +1494,7 @@ async function checkRoute(){
     user: document.getElementById('cuser').value,
     domain: document.getElementById('cdomain').value,
     ip: document.getElementById('cip').value,
+    source: document.getElementById('csource').value.trim(),
     port: document.getElementById('cport').value,
     network: document.getElementById('cnet').value
   });

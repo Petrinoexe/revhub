@@ -5,6 +5,7 @@
 package sshx
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -142,20 +143,60 @@ func (c *Client) Run(cmd string) (string, error) {
 	return res, nil
 }
 
-// Upload кладёт файл: содержимое идёт через base64, поэтому не зависит от
-// наличия scp/sftp на узле, и права выставляются сразу.
+// Upload кладёт файл через stdin SSH-сессии, без scp/sftp и без содержимого
+// файла в exec-запросе: размер команды не зависит от размера файла.
 func (c *Client) Upload(path string, data []byte, mode os.FileMode) error {
-	dir := path
-	if i := strings.LastIndex(dir, "/"); i > 0 {
-		dir = dir[:i]
+	dir := "."
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		dir = path[:i]
+		if dir == "" {
+			dir = "/"
+		}
 	}
-	_, err := c.Run(UploadCommand(dir, path, data, mode))
-	return err
+	// A fresh private inode avoids following the destination symlink (including
+	// a link substituted after the check) or exposing partial contents through
+	// an existing permissive file. Rename only after the stream and chmod succeed.
+	cmd := fmt.Sprintf(`set -eu
+umask 077
+dst=%s
+dir=%s
+parent="$dir"
+while :; do
+  if [ -L "$parent" ]; then printf 'upload parent is a symlink\n' >&2; exit 1; fi
+  next=${parent%%/*}
+  [ "$next" != "$parent" ] || next=.
+  [ -n "$next" ] || next=/
+  [ "$next" != "$parent" ] || break
+  parent="$next"
+done
+mkdir -p -- "$dir"
+if [ -L "$dst" ]; then printf 'upload destination is a symlink\n' >&2; exit 1; fi
+tmp=$(mktemp -- "$dir/.revhub-upload.XXXXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$tmp"
+size=$(wc -c < "$tmp")
+if [ "$size" -ne %d ]; then printf 'incomplete upload\n' >&2; exit 1; fi
+chmod %o -- "$tmp"
+mv -fT -- "$tmp" "$dst"`, shellQuote(path), shellQuote(dir), len(data), mode.Perm())
+	if len(cmd) >= 8<<10 {
+		return fmt.Errorf("upload path produces an exec command of %d bytes (limit <8192)", len(cmd))
+	}
+	sess, err := c.c.NewSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	sess.Stdin = bytes.NewReader(data)
+	out, err := sess.CombinedOutput(cmd)
+	if err != nil {
+		return fmt.Errorf("upload %s: %w: %s", path, err, tail(string(out), 400))
+	}
+	return nil
 }
 
-// UploadCommand собирает sh-команду загрузки: без scp/sftp, содержимое через
-// base64, права выставляются в том же вызове. Вынесено отдельно, чтобы
-// проверять сборку команды тестом, не поднимая SSH-сервер.
+// UploadCommand — legacy helper для небольших команд и mock-тестов. Настоящий
+// Upload передаёт содержимое через stdin, а не через этот base64 exec-запрос.
 func UploadCommand(dir, path string, data []byte, mode os.FileMode) string {
 	b64 := base64.StdEncoding.EncodeToString(data)
 	var sb strings.Builder

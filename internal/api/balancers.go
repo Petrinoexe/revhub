@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
+	"revhub/internal/gen"
 	"revhub/internal/model"
 )
 
@@ -19,7 +21,14 @@ func writeBalancerList(w http.ResponseWriter, status int, st model.State, create
 	if balancers == nil {
 		balancers = []model.Balancer{}
 	}
-	response := map[string]any{"balancers": balancers, "routing_enabled": false}
+	active := []string{}
+	for _, b := range balancers {
+		if st.ActiveBalancer(b.ID) {
+			active = append(active, b.ID)
+		}
+	}
+	response := map[string]any{"balancers": balancers, "routing_available": true,
+		"routing_enabled": len(active) > 0, "active_balancer_ids": active, "automatic_failover_available": true}
 	if createdID != "" {
 		response["created_id"] = createdID
 	}
@@ -75,9 +84,19 @@ func (s *Server) updateBalancer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.ID = id
+	var previous []byte
+	var applyNode string
 	err := s.Store.Patch(func(st *model.State) error {
 		for i := range st.Balancers {
 			if st.Balancers[i].ID == id {
+				if st.ActiveBalancer(id) {
+					applyNode = st.Balancers[i].NodeID
+					var err error
+					previous, err = gen.XrayJSON(*st, applyNode)
+					if err != nil {
+						return err
+					}
+				}
 				st.Balancers[i] = b
 				return nil
 			}
@@ -87,6 +106,12 @@ func (s *Server) updateBalancer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeBalancerError(w, err)
 		return
+	}
+	if applyNode != "" && s.Apply != nil {
+		next, err := gen.XrayJSON(s.Store.Snapshot(), applyNode)
+		if err != nil || !bytes.Equal(previous, next) {
+			s.Apply.Start("balancer-config")
+		}
 	}
 	writeBalancerList(w, http.StatusOK, s.Store.Snapshot(), "")
 }

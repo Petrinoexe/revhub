@@ -38,16 +38,22 @@ const (
 )
 
 type State struct {
-	Version  int       `json:"version"`
-	Nodes    []Node    `json:"nodes"`
-	Inbounds []Inbound `json:"inbounds"`
-	Tunnels  []Tunnel  `json:"tunnels"`
-	Clients  []Client  `json:"clients"`
-	Routes   []Rule    `json:"routes"`
+	// BalancerGeneration is Store-owned, process-local provenance. It is copied
+	// with snapshots/Patch callbacks but never accepted from or written to JSON.
+	BalancerGeneration uint64 `json:"-"`
+	// ConfigRevision is controlled by accepted core configuration writes, not
+	// by normalization or health-only assignment overrides.
+	ConfigRevision uint64    `json:"config_revision,omitempty"`
+	Version        int       `json:"version"`
+	Nodes          []Node    `json:"nodes"`
+	Inbounds       []Inbound `json:"inbounds"`
+	Tunnels        []Tunnel  `json:"tunnels"`
+	Clients        []Client  `json:"clients"`
+	Routes         []Rule    `json:"routes"`
 
 	// Balancers are opt-in configuration; absent on legacy installations.
-	// Stage 1 does not compile them into Xray routing.
-	Balancers []Balancer `json:"balancers,omitempty"`
+	Balancers      []Balancer      `json:"balancers,omitempty"`
+	BalancerStates []BalancerState `json:"balancer_states,omitempty"`
 
 	DNS   *DNSConfig   `json:"dns,omitempty"`   // зона имён внутри WireGuard
 	Panel *PanelConfig `json:"panel,omitempty"` // где слушает панель
@@ -590,11 +596,13 @@ func (s *State) Normalize() {
 	s.normalizeWireGuardPeers()
 	s.normalizeDNS()
 	s.normalizeInfra()
+	s.normalizeBalancers()
 }
 
 // ValidTags возвращает теги исходящих, существующие на узле. Тег туннеля
 // существует только на стороне From: на стороне To трафик приходит ядерным
-// интерфейсом, и объекта в xray там нет.
+// интерфейсом, и объекта в xray там нет. Виртуальные bal:<ID> доступны только
+// для явных маршрутов на входном узле и требуют компиляции по Client.ID.
 func (s State) ValidTags(nodeID string) map[string]bool {
 	m := map[string]bool{TagDirect: true, TagBlock: true}
 	if s.Infra != nil && s.Infra.Enabled && s.Infra.NodeID == nodeID {
@@ -603,6 +611,11 @@ func (s State) ValidTags(nodeID string) map[string]bool {
 	for _, t := range s.Tunnels {
 		if t.Enabled && t.FromNode == nodeID {
 			m[t.Tag()] = true
+		}
+	}
+	for _, b := range s.Balancers {
+		if b.NodeID == nodeID {
+			m[b.Tag()] = true
 		}
 	}
 	return m
@@ -673,6 +686,9 @@ func (s State) Validate() error {
 	tags := map[string]bool{}
 	for i, in := range s.Inbounds {
 		claim(in.ID, "инбаунд "+in.Tag)
+		if strings.HasPrefix(in.Egress, "bal:") {
+			add("инбаунд %s: балансировщик допустим только в маршруте", in.Tag)
+		}
 		if !nodes[in.NodeID] {
 			add("инбаунд %s: узел %q не найден", in.Tag, in.NodeID)
 		}
@@ -829,6 +845,9 @@ func (s State) Validate() error {
 	}
 	for _, c := range s.Clients {
 		claim(c.ID, "клиент "+c.Email)
+		if strings.HasPrefix(c.Egress, "bal:") {
+			add("клиент %s: балансировщик допустим только в маршруте", c.Email)
+		}
 		if c.Email == "" {
 			add("клиент %s: пустой email (он же метка в правилах)", c.ID)
 		}

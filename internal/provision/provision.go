@@ -28,6 +28,9 @@ type Service struct {
 	Secrets *secrets.Store
 	OutDir  string
 	Open    bootstrap.Open // по умолчанию SSH; подменяется тестами
+	// RoutingBinary defaults to the current executable. A different architecture
+	// fails its protocol check without changing the core or installing packages.
+	RoutingBinary string
 }
 
 type Request struct {
@@ -442,17 +445,7 @@ func (s *Service) reinstall(req Request) (*Report, error) {
 // Deploy — то, что вызывает авто-применение после сохранения: положить свежие
 // артефакты узла по SSH и применить их. Возвращает текст для журнала панели.
 func (s *Service) Deploy(nodeID string) (string, error) {
-	rep, err := s.reinstall(Request{NodeID: nodeID})
-	if rep == nil {
-		return "", err
-	}
-	var b strings.Builder
-	for _, line := range rep.Steps {
-		b.WriteString(line)
-		b.WriteString("\n")
-	}
-	b.WriteString(rep.Bootstrap)
-	return strings.TrimSpace(b.String()), err
+	return s.deployNode(nodeID, true)
 }
 
 func (s *Service) opener() bootstrap.Open {

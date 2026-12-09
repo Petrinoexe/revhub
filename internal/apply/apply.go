@@ -47,9 +47,11 @@ type Service struct {
 	Timeout   time.Duration
 	Logf      func(string)
 
-	mu   sync.Mutex
-	busy bool
-	last Report
+	mu            sync.Mutex
+	busy          bool
+	last          Report
+	pending       bool
+	pendingReason string
 }
 
 // NodeResult — итог применения на одном узле.
@@ -98,6 +100,8 @@ func (s *Service) Last() Report {
 func (s *Service) Start(reason string) Report {
 	s.mu.Lock()
 	if s.busy {
+		s.pending = true
+		s.pendingReason = reason
 		out := s.last
 		s.mu.Unlock()
 		return out
@@ -108,11 +112,7 @@ func (s *Service) Start(reason string) Report {
 
 	go func() {
 		s.run(reason)
-		s.mu.Lock()
-		s.busy = false
-		s.last.Running = false
-		s.last.FinishedAt = time.Now().UTC()
-		s.mu.Unlock()
+		s.complete()
 	}()
 	return s.Last()
 }
@@ -121,6 +121,8 @@ func (s *Service) Start(reason string) Report {
 func (s *Service) ApplyNow(reason string) Report {
 	s.mu.Lock()
 	if s.busy {
+		s.pending = true
+		s.pendingReason = reason
 		out := s.last
 		s.mu.Unlock()
 		return out
@@ -131,12 +133,29 @@ func (s *Service) ApplyNow(reason string) Report {
 
 	s.run(reason)
 
+	return s.complete()
+}
+
+// complete hands off a coalesced latest save without ever dropping the busy
+// reservation between operations. Targeted routing callers receive ErrBusy.
+func (s *Service) complete() Report {
 	s.mu.Lock()
-	s.busy = false
 	s.last.Running = false
 	s.last.FinishedAt = time.Now().UTC()
 	out := s.last
-	s.mu.Unlock()
+	out.Nodes = append([]NodeResult(nil), s.last.Nodes...)
+	out.Warnings = append([]string(nil), s.last.Warnings...)
+	if s.pending {
+		reason := s.pendingReason
+		s.pending = false
+		s.pendingReason = ""
+		s.last = Report{Running: true, Reason: reason, StartedAt: time.Now().UTC()}
+		s.mu.Unlock()
+		go func() { s.run(reason); s.complete() }()
+	} else {
+		s.busy = false
+		s.mu.Unlock()
+	}
 	return out
 }
 
@@ -153,15 +172,12 @@ func (s *Service) ApplyNode(nodeID string) (NodeResult, error) {
 	s.mu.Lock()
 	if s.busy {
 		s.mu.Unlock()
-		return NodeResult{}, fmt.Errorf("уже идёт применение: дождись окончания и повтори")
+		return NodeResult{}, ErrBusy
 	}
 	s.busy = true
+	s.last = Report{Running: true, Reason: "node", StartedAt: time.Now().UTC()}
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.busy = false
-		s.mu.Unlock()
-	}()
+	defer s.complete()
 
 	st := s.Store.Snapshot()
 	var node model.Node
@@ -174,6 +190,7 @@ func (s *Service) ApplyNode(nodeID string) (NodeResult, error) {
 		return NodeResult{}, fmt.Errorf("узел %q не найден", nodeID)
 	}
 	res := s.applyNode(st, node)
+	s.append(res)
 	if res.Err != "" {
 		return res, fmt.Errorf("%s", res.Err)
 	}
@@ -295,6 +312,9 @@ func (s *Service) effectiveMethod() string {
 // runHelper вызывает `apply-local` — либо напрямую (панель уже root), либо
 // через sudo без пароля. Правило sudoers ставит установщик.
 func (s *Service) runHelper(nodeID string) (string, error) {
+	return s.runHelperMode(nodeID, false)
+}
+func (s *Service) runHelperMode(nodeID string, routesOnly bool) (string, error) {
 	bin := s.Bin
 	if bin == "" {
 		exe, err := os.Executable()
@@ -304,6 +324,9 @@ func (s *Service) runHelper(nodeID string) (string, error) {
 		bin = exe
 	}
 	args := []string{"apply-local", "--node", nodeID}
+	if routesOnly {
+		args = append(args, "--routes-only")
+	}
 	if s.StatePath != "" {
 		args = append(args, "--state", s.StatePath)
 	}

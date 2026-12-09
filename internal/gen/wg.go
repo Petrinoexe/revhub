@@ -871,6 +871,9 @@ if grep -Fq '"XRAY_LOCATION_ASSET"' xray.json; then
 fi
 `, ruGeoIPFile, xrayAssetDir)
 		b.WriteString(`timeout --kill-after=2s 15s "$XRAY_BIN" -test -c xray.json
+if cmp -s xray.json "$XRAY_CONFIG" && systemctl is-active --quiet xray; then
+  echo "[revhub] Xray unchanged; no restart"
+else
 install -d "$(dirname "$XRAY_CONFIG")"
 install -d -m 750 "$STATE_DIR/last-good"
 had_config=0
@@ -900,6 +903,7 @@ if ! timeout --kill-after=2s 15s systemctl restart xray || ! sleep 1 || ! system
   fi
   exit 1
 fi
+fi # changed Xray config or inactive service
 `)
 	}
 	if len(wgFiles) > 0 {

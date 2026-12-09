@@ -6,6 +6,7 @@ package api
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,10 +15,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"revhub/internal/apply"
 	"revhub/internal/auth"
+	"revhub/internal/balancing"
 	"revhub/internal/diag"
 	"revhub/internal/gen"
 	"revhub/internal/model"
@@ -34,18 +37,20 @@ import (
 var uiFS embed.FS
 
 type Server struct {
-	Store     *store.Store
-	OutDir    string
-	Auth      *auth.Credentials // nil только при --noauth
-	Limiter   *auth.Limiter
-	NoAuth    bool
-	Secrets   *secrets.Store
-	Prov      *provision.Service
-	Mon       *monitor.Monitor
-	Apply     *apply.Service
-	LocalNode string
-	TLSCert   string
-	TLSKey    string
+	Store          *store.Store
+	OutDir         string
+	Auth           *auth.Credentials // nil только при --noauth
+	Limiter        *auth.Limiter
+	NoAuth         bool
+	Secrets        *secrets.Store
+	Prov           *provision.Service
+	Mon            *monitor.Monitor
+	Apply          *apply.Service
+	LocalNode      string
+	TLSCert        string
+	TLSKey         string
+	BalancerHealth *balancing.Controller
+	balancerOnce   sync.Once
 
 	Bin  string               // путь к собственному бинарю (перезапуск панели)
 	Logf func(string, ...any) // журнал панели
@@ -67,6 +72,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/balancers/{balancer}", s.updateBalancer)
 	mux.HandleFunc("DELETE /api/balancers/{balancer}", s.deleteBalancer)
 	mux.HandleFunc("GET /api/balancers/{balancer}/preview", s.previewBalancer)
+	mux.HandleFunc("GET /api/balancers/{balancer}/health", s.balancerHealthStatus)
+	mux.HandleFunc("POST /api/balancers/{balancer}/check", s.checkBalancer)
+	mux.HandleFunc("POST /api/balancers/{balancer}/return", s.returnBalancer)
 	mux.HandleFunc("POST /api/gen", s.genKeys)
 	mux.HandleFunc("GET /api/preview", s.preview)
 	mux.HandleFunc("POST /api/render", s.render)
@@ -207,6 +215,8 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Store.Snapshot())
 }
 
+var errStateConflict = errors.New("конфигурация уже изменена другой вкладкой; обновите страницу перед сохранением")
+
 func (s *Server) putState(w http.ResponseWriter, r *http.Request) {
 	var st model.State
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
@@ -221,11 +231,23 @@ func (s *Server) putState(w http.ResponseWriter, r *http.Request) {
 	// Balancer settings are owned by their dedicated endpoints. Preserve them
 	// atomically, including when an older/stale browser submits a whole State.
 	if err := s.Store.Patch(func(current *model.State) error {
+		if st.ConfigRevision != current.ConfigRevision {
+			return errStateConflict
+		}
+		if current.ConfigRevision == ^uint64(0) {
+			return fmt.Errorf("исчерпан счётчик ревизий")
+		}
 		st.Balancers = current.Balancers
+		st.BalancerStates = current.BalancerStates
+		st.ConfigRevision = current.ConfigRevision + 1
 		*current = st
 		return nil
 	}); err != nil {
-		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, errStateConflict) {
+			status = http.StatusConflict
+		}
+		writeErr(w, status, err.Error())
 		return
 	}
 	// Сохранение = применение. Отдельной вкладки рендера нет: панель сама
@@ -432,7 +454,7 @@ func (s *Server) routeCheck(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	d := route.Check(s.Store.Snapshot(), route.Query{
 		Node: q.Get("node"), User: q.Get("user"), Inbound: q.Get("inbound"),
-		Domain: q.Get("domain"), IP: q.Get("ip"), Port: q.Get("port"), Network: q.Get("network"),
+		Domain: q.Get("domain"), IP: q.Get("ip"), Source: q.Get("source"), Port: q.Get("port"), Network: q.Get("network"),
 	})
 	writeJSON(w, http.StatusOK, d)
 }
