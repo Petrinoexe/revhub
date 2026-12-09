@@ -935,7 +935,7 @@ func (r *runner) acme(o Options) error {
 	if err != nil {
 		return err
 	}
-	issue := []string{sh, "--issue", "-d", o.Domain, "--keylength", "ec-256", "--server", "letsencrypt"}
+	issue := []string{sh, "--issue", "-d", o.Domain, "--keylength", "ec-384", "--server", "letsencrypt"}
 	switch o.ACME {
 	case "http":
 		issue = append(issue, "--standalone")

@@ -265,7 +265,7 @@ func RunWith(open Open, t sshx.Target, p Plan, logf func(string)) (*Result, erro
 					return "", fmt.Errorf("acme.sh не установился: %w", err)
 				}
 			}
-			issue := "/root/.acme.sh/acme.sh --issue -d " + sshx.ShellQuote(p.ACMEDomain) + " --keylength ec-256 --server letsencrypt"
+			issue := "/root/.acme.sh/acme.sh --issue -d " + sshx.ShellQuote(p.ACMEDomain) + " --keylength ec-384 --server letsencrypt"
 			if p.ACMEDNS != "" {
 				issue += " --dns " + sshx.ShellQuote(p.ACMEDNS)
 			} else {
