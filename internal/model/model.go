@@ -45,6 +45,10 @@ type State struct {
 	Clients  []Client  `json:"clients"`
 	Routes   []Rule    `json:"routes"`
 
+	// Balancers are opt-in configuration; absent on legacy installations.
+	// Stage 1 does not compile them into Xray routing.
+	Balancers []Balancer `json:"balancers,omitempty"`
+
 	DNS   *DNSConfig   `json:"dns,omitempty"`   // зона имён внутри WireGuard
 	Panel *PanelConfig `json:"panel,omitempty"` // где слушает панель
 
@@ -861,6 +865,8 @@ func (s State) Validate() error {
 			}
 		}
 	}
+
+	s.validateBalancers(add, claim)
 
 	for i, r := range s.Routes {
 		claim(r.ID, "правило "+r.Name)

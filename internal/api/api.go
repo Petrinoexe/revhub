@@ -62,6 +62,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("GET /api/state", s.getState)
 	mux.HandleFunc("PUT /api/state", s.putState)
+	mux.HandleFunc("GET /api/balancers", s.getBalancers)
+	mux.HandleFunc("POST /api/balancers", s.createBalancer)
+	mux.HandleFunc("PUT /api/balancers/{balancer}", s.updateBalancer)
+	mux.HandleFunc("DELETE /api/balancers/{balancer}", s.deleteBalancer)
+	mux.HandleFunc("GET /api/balancers/{balancer}/preview", s.previewBalancer)
 	mux.HandleFunc("POST /api/gen", s.genKeys)
 	mux.HandleFunc("GET /api/preview", s.preview)
 	mux.HandleFunc("POST /api/render", s.render)
@@ -213,7 +218,13 @@ func (s *Server) putState(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if err := s.Store.Replace(st); err != nil {
+	// Balancer settings are owned by their dedicated endpoints. Preserve them
+	// atomically, including when an older/stale browser submits a whole State.
+	if err := s.Store.Patch(func(current *model.State) error {
+		st.Balancers = current.Balancers
+		*current = st
+		return nil
+	}); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}

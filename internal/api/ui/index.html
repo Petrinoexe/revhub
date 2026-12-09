@@ -57,6 +57,28 @@
   .tbl{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:10px}
   .tbl th{text-align:left;color:var(--mut);font-weight:600;border-bottom:1px solid var(--bd);padding:4px 6px}
   .tbl td{border-bottom:1px solid var(--bd);padding:4px 6px;white-space:nowrap}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .balancer-banner{padding:12px;border-left:3px solid var(--warn)}
+  .balancer-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px;align-items:start}
+  .balancer-layout h2,.balancer-preview h2{font-size:14px;margin:0 0 12px}
+  .balancer-item{padding:12px;overflow-wrap:anywhere}
+  .balancer-item h3{font-size:13px;margin:0 0 4px}
+  .balancer-item dl{display:grid;grid-template-columns:90px minmax(0,1fr);gap:5px;margin:10px 0}
+  .balancer-item dt{color:var(--mut)}
+  .balancer-item dd{margin:0}
+  .balancer-form{padding:14px}
+  .balancer-form fieldset{margin:0;padding:0;border:0;min-width:0}
+  .balancer-primary{display:grid;gap:6px;margin:6px 0 12px}
+  .balancer-primary label{display:flex;gap:7px;align-items:baseline;color:var(--fg);font-size:12px;overflow-wrap:anywhere}
+  .balancer-message{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+  .balancer-message:empty{display:none}
+  .balancer-preview{padding:14px;margin-top:14px;min-width:0}
+  .balancer-group{border-top:1px solid var(--bd);padding:10px 0;overflow-wrap:anywhere}
+  .balancer-group summary{cursor:pointer;margin-bottom:8px}
+  .balancer-group .tbl{table-layout:fixed}
+  .balancer-group .tbl td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+  #balancer-error{color:var(--err)}
+  @media(max-width:950px){.balancer-layout{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
@@ -67,7 +89,7 @@
   <span id="who" class="mut"></span>
   <span id="apply" class="pill" title="применение конфигурации на узлы" onclick="showApplyReport()"></span>
   <span id="status" class="mut"></span>
-  <button class="b p" onclick="save()">Сохранить</button>
+  <button id="global-save" class="b p" onclick="save()">Сохранить</button>
   <button class="b" onclick="logout()">выход</button>
 </header>
 <nav id="nav"></nav>
@@ -75,7 +97,7 @@
 
 <script>
 const TABS = [
-  ['nodes','Узлы'],['inbounds','Инбаунды'],['tunnels','Туннели'],
+  ['nodes','Узлы'],['inbounds','Инбаунды'],['tunnels','Туннели'],['balancers','Балансировщики'],
   ['clients','Клиенты'],['routes','Маршруты'],['dns','DNS'],
   ['infra','Инфра'],['panel','Панель'],['check','Проверка маршрута']
 ];
@@ -169,6 +191,7 @@ let routeCategories;
 let applyPoll;
 let LOCAL_NODE = '', PANEL_TLS = false;
 const OPEN = new Set();   // ключи раскрытых карточек
+const BAL = {draft:null, base:null, preview:null, previewLoading:false, previewRequest:0, loaded:false, loading:false, loadError:'', busy:false, error:'', notice:''};
 
 async function api(path, opt){
   const r = await fetch(path, opt);
@@ -198,6 +221,10 @@ async function boot(){
 }
 async function load(){ ST = await api('/api/state'); render(); }
 async function save(){
+  if(TAB==='balancers'){
+    toast('Используйте кнопку сохранения в форме балансировщика');
+    return;
+  }
   try{
     ST = await api('/api/state',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(ST)});
     toast('Сохранено, применяю на узлы…');
@@ -236,12 +263,16 @@ function memberOptions(r, kind){
 }
 
 function render(){
+  const globalSave = document.getElementById('global-save');
+  globalSave.disabled = TAB==='balancers';
+  globalSave.title = TAB==='balancers' ? 'Используйте кнопку сохранения в форме балансировщика' : '';
   document.getElementById('nav').innerHTML = TABS.map(([k,l])=>
     `<button class="${k===TAB?'on':''}" onclick="TAB='${k}';render()">${l}</button>`).join('');
   const st = document.getElementById('status');
   st.textContent = ST ? `${plural((ST.nodes||[]).length,'узел','узла','узлов')} · ${plural((ST.tunnels||[]).length,'туннель','туннеля','туннелей')} · ${plural((ST.clients||[]).length,'клиент','клиента','клиентов')} · ${plural((ST.routes||[]).length,'правило','правила','правил')}` : 'загрузка…';
   const v = document.getElementById('view');
   if(!ST){ v.textContent='загрузка…'; return; }
+  if(TAB==='balancers') return renderBalancers(v);
   if(TAB==='check') return renderCheck(v);
   if(TAB==='dns') return renderDNS(v);
   if(TAB==='infra') return renderInfra(v);
@@ -254,6 +285,250 @@ function render(){
     }).catch(()=>{ routeCategories = null; });
   }
   renderList(v);
+}
+
+// ---------- балансировщики: отдельное сохранение без применения
+
+function balancerConfig(b){
+  return {name:b.name||'', node_id:b.node_id||'', primary_tunnel_ids:[...(b.primary_tunnel_ids||[])], fallback_tunnel_id:b.fallback_tunnel_id||''};
+}
+function balancerSignature(b){
+  return JSON.stringify(balancerConfig(b));
+}
+function balancerDirty(){
+  return !!BAL.draft && (!BAL.base || balancerSignature(BAL.draft)!==balancerSignature(BAL.base));
+}
+function balancerTunnels(nodeId){
+  return (ST.tunnels||[]).filter(t=>t.enabled && t.from_node_id===nodeId);
+}
+function balancerTunnelLabel(id){
+  const t = (ST.tunnels||[]).find(t=>t.id===id);
+  return t ? `${t.name||t.id} · ${t.id}` : (id||'—');
+}
+function acceptBalancers(j){
+  if(!j || !Array.isArray(j.balancers)) throw new Error('Сервер не вернул список балансировщиков');
+  // Never replace ST: other tabs may contain unsaved core configuration.
+  ST.balancers = j.balancers;
+}
+async function loadBalancers(){
+  if(BAL.loading || BAL.busy) return;
+  BAL.loading = true; BAL.loadError = '';
+  try{
+    acceptBalancers(await api('/api/balancers'));
+    BAL.loaded = true;
+  }catch(e){ BAL.loadError = e.message; }
+  finally{
+    BAL.loading = false;
+    if(TAB==='balancers') render();
+  }
+}
+function editBalancer(i){
+  if(BAL.busy || !BAL.loaded) return;
+  const b = typeof i==='number' ? (ST.balancers||[])[i] : null;
+  if(typeof i==='number' && !b) return;
+  if(!b && !(ST.nodes||[]).length){ BAL.error = 'Нет узлов. Сначала добавьте и сохраните узел во вкладке «Узлы».'; renderBalancerFeedback(); return; }
+  if(BAL.draft && b && BAL.draft.id===b.id) return;
+  if(balancerDirty() && !confirm('Отбросить несохранённый черновик балансировщика?')) return;
+  BAL.base = b ? balancerConfig(b) : null;
+  BAL.draft = b ? {id:b.id, ...balancerConfig(b)} : {id:'', name:'', node_id:(ST.nodes||[])[0]?.id||'', primary_tunnel_ids:[], fallback_tunnel_id:''};
+  invalidateBalancerPreview(); BAL.error = ''; BAL.notice = '';
+  if(TAB==='balancers') render();
+  document.getElementById('balancer-name')?.focus();
+}
+function cancelBalancer(){
+  if(BAL.busy || (balancerDirty() && !confirm('Отбросить несохранённый черновик балансировщика?'))) return;
+  BAL.draft = null; BAL.base = null; invalidateBalancerPreview(); BAL.error = ''; BAL.notice = '';
+  if(TAB==='balancers') render();
+}
+function balancerChanged(){
+  invalidateBalancerPreview(); BAL.error = ''; BAL.notice = '';
+  renderBalancerFeedback();
+}
+function balancerName(value){
+  if(!BAL.draft || BAL.busy) return;
+  BAL.draft.name = value;
+  // Do not re-render the editor on input: preserve focus and cursor position.
+  balancerChanged();
+}
+function balancerNode(el){
+  if(!BAL.draft || BAL.busy) return;
+  const d = BAL.draft, next = el.value;
+  if(next===d.node_id) return;
+  const available = new Set(balancerTunnels(next).map(t=>t.id));
+  const primary = d.primary_tunnel_ids.filter(id=>available.has(id));
+  const fallback = available.has(d.fallback_tunnel_id) ? d.fallback_tunnel_id : '';
+  const clearing = primary.length!==d.primary_tunnel_ids.length || fallback!==d.fallback_tunnel_id;
+  if(clearing && !confirm('При смене узла несовместимые основные и резервный туннели будут очищены только в несохранённом черновике. Продолжить?')){ el.value = d.node_id; return; }
+  d.node_id = next; d.primary_tunnel_ids = primary; d.fallback_tunnel_id = fallback;
+  balancerChanged();
+  if(clearing) BAL.notice = 'Несовместимые туннели очищены в черновике. Сохранённый балансировщик пока не изменён.';
+  renderBalancerChoices(); renderBalancerFeedback();
+}
+function balancerPrimary(el){
+  if(!BAL.draft || BAL.busy) return;
+  const d = BAL.draft;
+  if(el.checked && (el.value===d.fallback_tunnel_id || !balancerTunnels(d.node_id).some(t=>t.id===el.value))){ el.checked = false; return; }
+  const selected = new Set(d.primary_tunnel_ids);
+  el.checked ? selected.add(el.value) : selected.delete(el.value);
+  d.primary_tunnel_ids = [...selected];
+  balancerChanged(); renderBalancerFallback();
+}
+function balancerFallback(id){
+  if(!BAL.draft || BAL.busy) return;
+  const d = BAL.draft;
+  if(id && (d.primary_tunnel_ids.includes(id) || !balancerTunnels(d.node_id).some(t=>t.id===id))) return;
+  d.fallback_tunnel_id = id;
+  balancerChanged(); renderBalancerChoices();
+}
+function renderBalancerFallback(){
+  const el = document.getElementById('balancer-fallback'), d = BAL.draft;
+  if(!el || !d) return;
+  const options = balancerTunnels(d.node_id).filter(t=>!d.primary_tunnel_ids.includes(t.id));
+  el.innerHTML = '<option value="">Выберите отдельный резервный туннель</option>' + options.map(t=>
+    `<option value="${esc(t.id)}" ${t.id===d.fallback_tunnel_id?'selected':''}>${esc(balancerTunnelLabel(t.id))}</option>`).join('');
+}
+function renderBalancerChoices(){
+  const el = document.getElementById('balancer-primary'), d = BAL.draft;
+  if(!el || !d) return;
+  const options = balancerTunnels(d.node_id);
+  el.innerHTML = options.length ? options.map((t,i)=>`<label for="balancer-primary-${i}">
+    <input id="balancer-primary-${i}" name="primary_tunnel_ids" type="checkbox" value="${esc(t.id)}" ${d.primary_tunnel_ids.includes(t.id)?'checked':''}
+      ${t.id===d.fallback_tunnel_id?'disabled':''} onchange="balancerPrimary(this)">${esc(balancerTunnelLabel(t.id))}${t.id===d.fallback_tunnel_id?' (резерв)':''}</label>`).join('')
+    : '<div class="hint">У этого узла нет включённых исходящих туннелей. Сначала настройте и сохраните их во вкладке «Туннели».</div>';
+  renderBalancerFallback();
+}
+function renderBalancerFeedback(){
+  const setText = (id,text)=>{ const el=document.getElementById(id); if(el) el.textContent=text; };
+  setText('balancer-error', BAL.error);
+  setText('balancer-notice', BAL.notice);
+  setText('balancer-dirty', balancerDirty() ? 'Есть несохранённый черновик. Сначала сохраните балансировщик перед предпросмотром. Используйте кнопку «Сохранить балансировщик» в этой форме.' : 'Настройки сохранены отдельно от конфигурации Xray.');
+  const fields = document.getElementById('balancer-fields');
+  if(fields) fields.disabled = BAL.busy;
+  document.querySelectorAll('[data-balancer-action]').forEach(el=>{ el.disabled = BAL.busy; });
+  const createButton = document.getElementById('balancer-new');
+  if(createButton) createButton.disabled = BAL.busy || !BAL.loaded || !(ST.nodes||[]).length;
+  const previewButton = document.getElementById('balancer-preview-button');
+  if(previewButton) previewButton.disabled = BAL.busy || BAL.previewLoading || !BAL.draft?.id || balancerDirty();
+  renderBalancerPreview();
+}
+function validateBalancer(){
+  const d = BAL.draft;
+  if(!d.name.trim()) return 'Укажите имя балансировщика.';
+  if(!(ST.nodes||[]).some(n=>n.id===d.node_id)) return 'Выберите узел. Сначала сохраните его во вкладке «Узлы».';
+  if(!d.primary_tunnel_ids.length) return 'Выберите хотя бы один основной туннель.';
+  if(!d.fallback_tunnel_id) return 'Выберите отдельный резервный туннель.';
+  if(d.primary_tunnel_ids.includes(d.fallback_tunnel_id)) return 'Резервный туннель не может быть основным.';
+  const available = new Set(balancerTunnels(d.node_id).map(t=>t.id));
+  if([...d.primary_tunnel_ids,d.fallback_tunnel_id].some(id=>!available.has(id))) return 'Все выбранные туннели должны быть включены и иметь From на выбранном узле.';
+  return '';
+}
+async function saveBalancer(){
+  if(BAL.busy || !BAL.draft) return;
+  BAL.error = validateBalancer();
+  if(BAL.error){ renderBalancerFeedback(); return; }
+  const id = BAL.draft.id, payload = balancerConfig(BAL.draft);
+  payload.name = payload.name.trim();
+  BAL.busy = true; invalidateBalancerPreview(); BAL.notice = ''; renderBalancerFeedback();
+  try{
+    const path = id ? '/api/balancers/'+encodeURIComponent(id) : '/api/balancers';
+    const response = await api(path, {method:id?'PUT':'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(payload)});
+    const savedID = id || response?.created_id;
+    if(typeof savedID!=='string' || !savedID) throw new Error('Сервер не вернул created_id созданного балансировщика. Повторно откройте вкладку перед следующим сохранением.');
+    acceptBalancers(response);
+    const saved = (ST.balancers||[]).find(b=>b.id===savedID);
+    if(!saved) throw new Error('Сервер не вернул сохранённый балансировщик. Повторно откройте вкладку перед следующим сохранением.');
+    BAL.draft = {id:saved.id, ...balancerConfig(saved)};
+    BAL.base = balancerConfig(saved);
+    BAL.notice = 'Балансировщик сохранён. Xray и конфиги клиентов не изменены.';
+  }catch(e){ BAL.error = 'Не сохранилось: '+e.message; }
+  finally{ BAL.busy = false; if(TAB==='balancers') render(); }
+}
+async function deleteBalancer(i){
+  const b = (ST.balancers||[])[i];
+  if(BAL.busy || !b) return;
+  const editing = BAL.draft?.id===b.id;
+  if(!confirm('Удалить балансировщик «'+(b.name||b.id)+'»?'+(editing && balancerDirty()?' Его несохранённый черновик тоже будет удалён.':''))) return;
+  BAL.busy = true; BAL.error = ''; BAL.notice = ''; renderBalancerFeedback();
+  try{
+    acceptBalancers(await api('/api/balancers/'+encodeURIComponent(b.id), {method:'DELETE'}));
+    if(editing){ BAL.draft = null; BAL.base = null; invalidateBalancerPreview(); }
+    BAL.notice = 'Балансировщик удалён. Маршруты не изменены.';
+  }catch(e){ BAL.error = 'Не удалилось: '+e.message; }
+  finally{ BAL.busy = false; if(TAB==='balancers') render(); }
+}
+function invalidateBalancerPreview(){
+  BAL.preview = null; BAL.previewLoading = false; BAL.previewRequest++;
+}
+async function previewBalancer(){
+  if(BAL.busy || BAL.previewLoading || !BAL.draft) return;
+  if(!BAL.draft.id || balancerDirty()){
+    invalidateBalancerPreview();
+    BAL.error = 'Сначала сохраните балансировщик перед предпросмотром: он строится только по сохранённой конфигурации.';
+    renderBalancerFeedback(); return;
+  }
+  const id = BAL.draft.id, signature = balancerSignature(BAL.draft), request = ++BAL.previewRequest;
+  BAL.previewLoading = true; BAL.preview = null; BAL.error = ''; renderBalancerFeedback();
+  try{
+    const p = await api('/api/balancers/'+encodeURIComponent(id)+'/preview');
+    // Typing, switching forms, or saving invalidates even an in-flight response.
+    if(request!==BAL.previewRequest || !BAL.draft || BAL.draft.id!==id || balancerDirty() || signature!==balancerSignature(BAL.draft)) return;
+    if(!p || p.balancer_id!==id || p.mode!=='preview' || p.routing_enabled!==false) throw new Error('Сервер не вернул безопасный предпросмотр этапа 1');
+    BAL.preview = p;
+  }catch(e){ if(request===BAL.previewRequest) BAL.error = 'Предпросмотр недоступен: '+e.message; }
+  finally{
+    if(request===BAL.previewRequest){ BAL.previewLoading = false; renderBalancerFeedback(); }
+  }
+}
+function renderBalancerPreview(){
+  const el = document.getElementById('balancer-preview');
+  if(!el) return;
+  const d = BAL.draft, p = BAL.preview;
+  let html = '<h2>Предпросмотр первоначального распределения</h2>';
+  html += '<div class="hint">Только чтение сохранённой конфигурации, не активная маршрутизация. Показаны все клиенты, прикреплённые к включённым инбаундам выбранного узла, в том числе выключенные и истёкшие с пометкой. Каждый clientID учитывается один раз. Резерв в первоначальном распределении — всегда 0 клиентов.</div>';
+  if(!d) html += '<div class="mut">Выберите сохранённый балансировщик, чтобы запросить предпросмотр.</div>';
+  else if(!d.id || balancerDirty()) html += '<div class="mut">Сначала сохраните балансировщик. Предпросмотр несохранённого черновика не выполняется; предыдущий результат скрыт.</div>';
+  else if(BAL.previewLoading) html += '<div class="mut" role="status">Получаю предпросмотр по сохранённым настройкам…</div>';
+  else if(!p || p.balancer_id!==d.id) html += '<div class="mut">Нажмите «Предпросмотр распределения», чтобы прочитать первоначальное распределение по сохранённым настройкам.</div>';
+  else{
+    html += `<div class="row"><span class="pill">Узел: ${esc(nodeLabel(p.node_id))}</span><span class="pill">Всего клиентов: ${esc(p.total_clients)}</span><span class="pill">Маршрутизация не подключена</span></div>`;
+    if(!p.total_clients) html += '<div class="hint">Нет клиентов, прикреплённых к включённым инбаундам этого узла.</div>';
+    html += (p.groups||[]).map(g=>`<details class="balancer-group" open><summary><strong>${esc(g.tunnel_name||g.tunnel_id)}</strong> · ${esc(plural(g.count,'клиент','клиента','клиентов'))} · <code>${esc(g.tunnel_id)}</code></summary>
+      ${(g.clients||[]).length ? `<table class="tbl"><thead><tr><th scope="col">Клиент / email</th><th scope="col">Стабильный ID</th><th scope="col">Состояние</th></tr></thead><tbody>${g.clients.map(c=>`<tr><td>${esc(c.email||'без email')}</td><td><code>${esc(c.id)}</code></td><td>${!c.enabled?'<span class="pill">выключен</span>':'<span class="pill">включён</span>'} ${c.expired?'<span class="pill">срок истёк</span>':''}</td></tr>`).join('')}</tbody></table>` : '<div class="mut">В этой группе нет клиентов.</div>'}
+    </details>`).join('');
+    if(p.fallback) html += `<div class="balancer-group" data-balancer-fallback><strong>Резерв: ${esc(p.fallback.tunnel_name||p.fallback.tunnel_id)}</strong> · 0 клиентов · <code>${esc(p.fallback.tunnel_id)}</code><div class="hint">Не участвует в первоначальном распределении. Автоматическое переключение на этапе 1 не включено.</div></div>`;
+  }
+  el.innerHTML = html;
+}
+function renderBalancers(v){
+  const rows = ST.balancers||[], d = BAL.draft;
+  v.innerHTML = `<div class="card balancer-banner" role="note">Этап 1: настройки и предпросмотр. Балансировщик ещё не подключается к маршрутам. Сохранение не применяет Xray и не меняет конфиги клиентов</div>
+    <div class="hint">Распределение — только по равному количеству клиентов, без скорости и нагрузки. Используйте кнопку сохранения в форме балансировщика. Несохранённые изменения других вкладок не применяются.</div>
+    <div id="balancer-error" class="balancer-message" role="alert"></div><div id="balancer-notice" class="balancer-message" role="status"></div>
+    <div class="balancer-layout"><section id="balancer-list" aria-label="Сохранённые балансировщики">
+      <div class="row"><h2 style="margin:0;flex:1">Балансировщики</h2><button id="balancer-new" class="b" data-balancer-action onclick="editBalancer()" ${!BAL.loaded || !(ST.nodes||[]).length || BAL.busy?'disabled':''}>+ Создать балансировщик</button></div>
+      ${!(ST.nodes||[]).length?'<div class="hint">Нет узлов. Сначала добавьте и сохраните узел во вкладке «Узлы».</div>':''}
+      ${!BAL.loaded ? `<div class="hint">${BAL.loadError ? 'Не удалось загрузить балансировщики: '+esc(BAL.loadError)+' <button class="b" onclick="loadBalancers()">Повторить</button>' : 'Загрузка балансировщиков…'}</div>` :
+        !rows.length ? '<div class="mut">Балансировщиков пока нет.</div>' : rows.map((b,i)=>`<article class="card balancer-item">
+          <h3>${esc(b.name||b.id)}</h3><div class="mut">ID: <code>${esc(b.id)}</code></div>
+          <dl><dt>Узел</dt><dd>${esc(nodeLabel(b.node_id))}</dd><dt>Основные</dt><dd>${esc((b.primary_tunnel_ids||[]).map(balancerTunnelLabel).join(', ')||'—')}</dd>
+            <dt>Резервный</dt><dd>${esc(balancerTunnelLabel(b.fallback_tunnel_id))}</dd></dl>
+          <div class="row" style="margin:0"><button class="b" data-balancer-action onclick="editBalancer(${i})">Редактировать</button><button class="b" data-balancer-action onclick="deleteBalancer(${i})">Удалить</button></div>
+        </article>`).join('')}
+    </section><section id="balancer-editor" class="card" aria-label="Форма балансировщика">
+      ${!d ? '<div class="balancer-form mut">Выберите балансировщик для редактирования или создайте новый.</div>' : `<form class="balancer-form" onsubmit="event.preventDefault();saveBalancer()">
+        <h2>${d.id?'Редактирование':'Новый балансировщик'}</h2><fieldset id="balancer-fields" ${BAL.busy?'disabled':''}>
+        <div class="grid"><div class="f wide"><label for="balancer-id">ID (задаёт сервер, не редактируется)</label><input id="balancer-id" readonly value="${esc(d.id)}" placeholder="Будет создан при сохранении"></div>
+          <div class="f"><label for="balancer-name">Имя</label><input id="balancer-name" name="name" required value="${esc(d.name)}" oninput="balancerName(this.value)"></div>
+          <div class="f"><label for="balancer-node">Входной узел</label><select id="balancer-node" name="node_id" required onchange="balancerNode(this)"><option value="">Выберите узел</option>${(ST.nodes||[]).map(n=>`<option value="${esc(n.id)}" ${n.id===d.node_id?'selected':''}>${esc(n.name||n.id)}</option>`).join('')}</select></div>
+          <div class="f wide"><label id="balancer-primary-label">Основные туннели</label><div id="balancer-primary" class="balancer-primary" role="group" aria-labelledby="balancer-primary-label"></div></div>
+          <div class="f wide"><label for="balancer-fallback">Резервный туннель (отдельно от основных)</label><select id="balancer-fallback" name="fallback_tunnel_id" required onchange="balancerFallback(this.value)"></select></div>
+        </div><div class="hint">Доступны только включённые туннели, у которых From — выбранный узел. Выбор хранится по стабильному ID, а не имени туннеля. Для основных и резерва нужны разные туннели.</div>
+        <div id="balancer-dirty" class="hint" role="status"></div><div class="row" style="margin:0"><button class="b p" type="submit">Сохранить балансировщик</button>
+          <button class="b" type="button" id="balancer-preview-button" onclick="previewBalancer()">Предпросмотр распределения</button>
+          <button class="b" type="button" data-balancer-action onclick="cancelBalancer()">Отменить черновик</button></div></fieldset></form>`}
+    </section></div><section id="balancer-preview" class="card balancer-preview" aria-label="Предпросмотр первоначального распределения"></section>`;
+  renderBalancerChoices(); renderBalancerFeedback();
+  if(!BAL.loaded && !BAL.loading && !BAL.loadError) loadBalancers();
 }
 
 // ---------- применение: сохранение = конфиг уже на узлах
