@@ -697,6 +697,7 @@ function renderApplyBar(){
   else if(skipped && skipped===APPLY.nodes.length){ el.textContent = 'Применение пропущено'; el.className = 'pill'; }
   else if(skipped){ el.textContent = `✓ применено: ${APPLY.nodes.length-skipped} · пропущено: ${skipped}`; el.className = 'pill ok'; }
   else if((APPLY.nodes||[]).length){ el.textContent = '✓ применено'; el.className = 'pill ok'; }
+  else if(APPLY.reason && APPLY.finished_at){ el.textContent = 'Нет изменений для применения'; el.className = 'pill'; }
   else { el.textContent = ''; el.className = 'pill'; }
 }
 function applyText(){
@@ -759,6 +760,8 @@ async function pollApply(){
     toast('Применение пропущено');
   } else if(skipped){
     toast(`применено: ${APPLY.nodes.length-skipped} · пропущено: ${skipped}`);
+  } else if(APPLY && !(APPLY.nodes||[]).length){
+    toast('Нет изменений для применения');
   } else if(APPLY && !APPLY.running){
     toast('применено ✓');
   }

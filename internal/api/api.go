@@ -230,12 +230,16 @@ func (s *Server) putState(w http.ResponseWriter, r *http.Request) {
 	}
 	// Balancer settings are owned by their dedicated endpoints. Preserve them
 	// atomically, including when an older/stale browser submits a whole State.
+	var before apply.Configuration
 	if err := s.Store.Patch(func(current *model.State) error {
 		if st.ConfigRevision != current.ConfigRevision {
 			return errStateConflict
 		}
 		if current.ConfigRevision == ^uint64(0) {
 			return fmt.Errorf("исчерпан счётчик ревизий")
+		}
+		if s.Apply != nil {
+			before = apply.Capture(*current)
 		}
 		st.Balancers = current.Balancers
 		st.BalancerStates = current.BalancerStates
@@ -250,10 +254,9 @@ func (s *Server) putState(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err.Error())
 		return
 	}
-	// Сохранение = применение. Отдельной вкладки рендера нет: панель сама
-	// обновляет артефакты и перезапускает ядро, а прогресс виден в шапке.
+	// Сравнение локальное: неизменившиеся узлы не вызываем даже для проверки.
 	if s.Apply != nil {
-		s.Apply.Start("save")
+		s.Apply.StartChanged("save", before)
 	}
 	writeJSON(w, http.StatusOK, s.Store.Snapshot())
 }
@@ -643,15 +646,19 @@ func (s *Server) provisionNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "не разобрал JSON")
 		return
 	}
+	var before apply.Configuration
+	if s.Apply != nil {
+		before = apply.Capture(s.Store.Snapshot())
+	}
 	rep, err := s.Prov.Run(req)
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "report": rep})
 		return
 	}
-	// Узел добавлен: применяем свежий конфиг (локальный хаб — через sudo,
-	// выходной — по SSH), чтобы не осталось «настроено, но не запущено».
+	// Применяем только узлы, чьи артефакты изменились после добавления хоста.
+	// Остальные выходы не проверяем и не вызываем по SSH.
 	if s.Apply != nil {
-		s.Apply.Start("provision")
+		s.Apply.StartChanged("provision", before)
 	}
 	writeJSON(w, http.StatusOK, rep)
 }

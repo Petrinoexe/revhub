@@ -52,6 +52,7 @@ type Service struct {
 	last          Report
 	pending       bool
 	pendingReason string
+	pendingNodes  map[string]bool // nil = explicit all-node apply
 }
 
 // NodeResult — итог применения на одном узле.
@@ -98,10 +99,13 @@ func (s *Service) Last() Report {
 
 // Start запускает применение в фоне. Если уже идёт — возвращает текущее.
 func (s *Service) Start(reason string) Report {
+	return s.start(reason, nil)
+}
+
+func (s *Service) start(reason string, nodes map[string]bool) Report {
 	s.mu.Lock()
 	if s.busy {
-		s.pending = true
-		s.pendingReason = reason
+		s.queueLocked(reason, nodes)
 		out := s.last
 		s.mu.Unlock()
 		return out
@@ -111,7 +115,7 @@ func (s *Service) Start(reason string) Report {
 	s.mu.Unlock()
 
 	go func() {
-		s.run(reason)
+		s.run(reason, nodes)
 		s.complete()
 	}()
 	return s.Last()
@@ -121,8 +125,7 @@ func (s *Service) Start(reason string) Report {
 func (s *Service) ApplyNow(reason string) Report {
 	s.mu.Lock()
 	if s.busy {
-		s.pending = true
-		s.pendingReason = reason
+		s.queueLocked(reason, nil)
 		out := s.last
 		s.mu.Unlock()
 		return out
@@ -131,7 +134,7 @@ func (s *Service) ApplyNow(reason string) Report {
 	s.last = Report{Running: true, Reason: reason, StartedAt: time.Now().UTC()}
 	s.mu.Unlock()
 
-	s.run(reason)
+	s.run(reason, nil)
 
 	return s.complete()
 }
@@ -147,11 +150,13 @@ func (s *Service) complete() Report {
 	out.Warnings = append([]string(nil), s.last.Warnings...)
 	if s.pending {
 		reason := s.pendingReason
+		nodes := s.pendingNodes
 		s.pending = false
 		s.pendingReason = ""
+		s.pendingNodes = nil
 		s.last = Report{Running: true, Reason: reason, StartedAt: time.Now().UTC()}
 		s.mu.Unlock()
-		go func() { s.run(reason); s.complete() }()
+		go func() { s.run(reason, nodes); s.complete() }()
 	} else {
 		s.busy = false
 		s.mu.Unlock()
@@ -159,9 +164,12 @@ func (s *Service) complete() Report {
 	return out
 }
 
-func (s *Service) run(reason string) {
+func (s *Service) run(reason string, nodes map[string]bool) {
 	st := s.Store.Snapshot()
 	for _, n := range st.Nodes {
+		if nodes != nil && !nodes[n.ID] {
+			continue
+		}
 		res := s.applyNode(st, n)
 		s.append(res)
 	}

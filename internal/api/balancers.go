@@ -110,7 +110,7 @@ func (s *Server) updateBalancer(w http.ResponseWriter, r *http.Request) {
 	if applyNode != "" && s.Apply != nil {
 		next, err := gen.XrayJSON(s.Store.Snapshot(), applyNode)
 		if err != nil || !bytes.Equal(previous, next) {
-			s.Apply.Start("balancer-config")
+			s.Apply.StartNodes("balancer-config", applyNode)
 		}
 	}
 	writeBalancerList(w, http.StatusOK, s.Store.Snapshot(), "")
