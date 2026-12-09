@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"reflect"
 	"strconv"
@@ -34,6 +35,13 @@ func (x XrayCLI) run(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// API commands build geo rules themselves; unlike `run`, they do not
+	// apply the node config's env and otherwise look beside the Xray binary.
+	assets := os.Getenv("XRAY_LOCATION_ASSET")
+	if assets == "" {
+		assets = "/usr/local/etc/xray"
+	}
+	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+assets)
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
