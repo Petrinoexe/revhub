@@ -117,8 +117,12 @@ func (s *State) normalizeInfra() {
 			key, _, _ := GenWGKeys() // PSK — отдельный случайный 32-байтный ключ
 			pr.PresharedKey = key
 		}
-		if pr.Hostname == "" && pr.Name != "" {
-			pr.Hostname = NormalizeName(pr.Name)
+		pr.Hostname = NormalizeName(pr.Hostname)
+		if pr.Hostname == "" {
+			pr.Hostname = SlugLabel(pr.Name)
+			if pr.Hostname == "" {
+				pr.Hostname = SlugLabel(pr.ID)
+			}
 		}
 		if pr.Address != "" {
 			continue
@@ -186,12 +190,27 @@ func (s State) validateInfra(add func(string, ...any)) {
 		}
 	}
 
+	hosts := map[string]bool{}
+	if s.DNS != nil && s.DNS.Enabled() {
+		hosts[NormalizeName(dnsPanelLabel(*s.DNS))] = true
+	}
 	addresses := map[string]string{}
 	keys := map[string]bool{ic.PublicKey: true}
 	for _, pr := range s.InfraPeers {
 		who := "инфра-пир " + pr.display()
 		if pr.Name == "" {
 			add("%s: пустое имя", who)
+		}
+		if !validLabel(pr.Hostname) {
+			add("%s: укажите короткое имя хоста без зоны: a–z, 0–9 и дефис, до 63 символов", who)
+		} else if pr.Enabled {
+			if hosts[pr.Hostname] {
+				add("%s: имя хоста %q уже занято", who, pr.Hostname)
+			}
+			hosts[pr.Hostname] = true
+			if s.DNS != nil && s.DNS.Enabled() && len(s.DNS.FQDN(pr.Hostname)) > 253 {
+				add("%s: полное DNS-имя длиннее 253 символов", who)
+			}
 		}
 		if pr.DNS != "" {
 			for _, server := range strings.Split(pr.DNS, ",") {

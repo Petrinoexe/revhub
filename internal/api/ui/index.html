@@ -58,6 +58,19 @@
   .tbl th{text-align:left;color:var(--mut);font-weight:600;border-bottom:1px solid var(--bd);padding:4px 6px}
   .tbl td{border-bottom:1px solid var(--bd);padding:4px 6px;white-space:nowrap}
   button:disabled{opacity:.5;cursor:not-allowed}
+  .presence{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--mut);font-size:12px}
+  .presence:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+  .presence[data-status=online]{color:#56d785}.presence[data-status=online]:before{box-shadow:0 0 0 3px #3fb9501a}
+  .presence[data-status=pending]{color:#efb94b}.presence[data-status=offline]{color:#b4bdc8}
+  .presence-info{display:flex;flex-wrap:wrap;gap:5px 16px;align-items:baseline;color:var(--mut);font-size:12px;margin:12px 0}
+  .presence-info b{color:var(--fg)}
+  .infra-peer{padding:12px 14px;display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:10px 16px;align-items:start}
+  .infra-peer .peer-top{grid-column:1/-1;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap}
+  .peer-top .sp{flex:1}.peer-top a{color:#75afff;text-decoration:none}.peer-top a:hover{text-decoration:underline}
+  .infra-peer .f{min-width:0}.infra-peer small{display:block;color:var(--mut);overflow-wrap:anywhere;margin-top:4px}
+  .peer-top .remove{color:var(--mut);padding:2px 7px}.peer-top .remove:hover{color:var(--err);border-color:var(--err)}
+  @media(max-width:850px){.client-head{flex-wrap:wrap}.client-head .ttl{max-width:60vw}.client-head .sum{flex-basis:100%;order:4}.client-head .acts{margin-left:auto}}
+  @media(max-width:650px){.infra-peer{grid-template-columns:1fr}.client-head .acts{flex-basis:100%;order:5;flex-wrap:wrap}.client-head .chev{margin-left:auto}.client-head .ttl{max-width:44vw}.peer-top .sp{display:none}}
   .balancer-banner{padding:12px;border-left:3px solid var(--warn)}
   .balancer-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px;align-items:start}
   .balancer-layout h2,.balancer-preview h2{font-size:14px;margin:0 0 12px}
@@ -218,6 +231,8 @@ async function boot(){
     PANEL_TLS = !!me.panel_tls;
     document.getElementById('who').textContent = me.noauth ? 'без пароля (--noauth)' : (me.user||'');
   }catch(e){ return; }
+  presenceEnabled = true;
+  document.addEventListener('visibilitychange',schedulePresence);
   await load();
   refreshApply();
 }
@@ -278,6 +293,50 @@ async function selectTab(tab){
   // never reload /api/state over drafts on other tabs.
   if(changed && tab==='balancers' && BAL.loaded && !BAL.loading) await loadBalancers();
 }
+let presenceEnabled=false, presenceTimer, presenceSeq=0, presenceData=null;
+function presenceLabel(item){
+  return ({online:'В сети',offline:'Не в сети',disabled:'Выключен',pending:'Не применён'})[item?.status] || 'Нет данных';
+}
+function presenceBadge(r){
+  return `<span class="presence" data-presence="${esc(r.id)}">${r.enabled===false?'Выключен':'Нет данных'}</span>`;
+}
+function presenceInfo(){
+  const kind=TAB==='infra'?'Рукопожатие WireGuard':'Принятое соединение Xray';
+  return `<div class="presence-info"><b id="presence-count">Статус сети</b><span>${kind} за последние 3 мин · обновление каждые 15 с</span></div>`;
+}
+function paintPresence(){
+  const rows=(TAB==='infra'?ST.infra_peers:ST.clients)||[];
+  const statuses=presenceData?.[TAB]||{};
+  let online=0, known=0;
+  const byID=new Map(rows.map(r=>[r.id,r]));
+  for(const badge of document.querySelectorAll('[data-presence]')){
+    const id=badge.dataset.presence, r=byID.get(id);
+    const disabled=r?.enabled===false || (TAB==='infra'&&!ST.infra?.enabled);
+    const item=disabled?{status:'disabled'}:(id && Object.hasOwn(statuses,id)?statuses[id]:null);
+    badge.dataset.status=item?.status||'unknown'; badge.textContent=presenceLabel(item);
+    badge.title=item?.last_seen ? 'Последняя активность: '+new Date(item.last_seen*1000).toLocaleString('ru-RU') :
+      item?.status==='pending'?'Клиент есть в панели, но отсутствует в установленной конфигурации Xray':
+      !item||item.status==='unknown'?'Нет достоверных локальных данных. Удалённые узлы не опрашиваются.':'';
+    if(item?.status==='online') online++;
+    if(['online','offline'].includes(item?.status)) known++;
+  }
+  const count=document.getElementById('presence-count');
+  if(count) count.textContent=known?`В сети: ${online} из ${known} проверенных`:'Статус сети';
+}
+function schedulePresence(){
+  if(!presenceEnabled) return;
+  const seq=++presenceSeq; clearTimeout(presenceTimer);
+  if(!ST || !['clients','infra'].includes(TAB) || document.hidden) return;
+  presenceData=null;paintPresence();
+  async function poll(){
+    let next=null;
+    try{next=await api('/api/presence',{signal:AbortSignal.timeout(8000),cache:'no-store'});}catch(e){}
+    if(seq!==presenceSeq || document.hidden) return;
+    presenceData=next; paintPresence();
+    presenceTimer=setTimeout(poll,15000);
+  }
+  poll();
+}
 function render(){
   const globalSave = document.getElementById('global-save');
   globalSave.disabled = TAB==='balancers';
@@ -288,10 +347,11 @@ function render(){
   st.textContent = ST ? `${plural((ST.nodes||[]).length,'узел','узла','узлов')} · ${plural((ST.tunnels||[]).length,'туннель','туннеля','туннелей')} · ${plural((ST.clients||[]).length,'клиент','клиента','клиентов')} · ${plural((ST.routes||[]).length,'правило','правила','правил')}` : 'загрузка…';
   const v = document.getElementById('view');
   if(!ST){ v.textContent='загрузка…'; return; }
+  if(TAB!=='clients' && TAB!=='infra') schedulePresence();
   if(TAB==='balancers') return renderBalancers(v);
   if(TAB==='check') return renderCheck(v);
   if(TAB==='dns') return renderDNS(v);
-  if(TAB==='infra') return renderInfra(v);
+  if(TAB==='infra'){renderInfra(v);schedulePresence();return;}
   if(TAB==='panel') return renderPanel(v);
   if(TAB==='routes' && !routeCategories){
     routeCategories = {domain:[], ip:[]};
@@ -301,6 +361,7 @@ function render(){
     }).catch(()=>{ routeCategories = null; });
   }
   renderList(v);
+  if(TAB==='clients') schedulePresence();
 }
 
 // ---------- балансировщики: отдельный CRUD; активация только обычным маршрутом
@@ -826,14 +887,16 @@ function renderList(v){
   let html = `<div class="row"><button class="b" onclick="addRow('${TAB}')">+ добавить</button>
     <span class="mut">${hintFor(TAB)}</span></div>`;
   if(TAB==='nodes') html += wizardHTML();
+  if(TAB==='clients') html += presenceInfo();
   if(TAB==='routes') html += '<div class="hint">Для интернет-трафика срабатывает первое подходящее правило сверху. Для разделения по России добавьте geoip:ru-blocked → туннель, затем geoip:ru → direct, затем правило без условий → туннель.</div>';
   if(!rows.length) html += '<div class="mut">пока пусто</div>';
   rows.forEach((r,i)=>{
     const key = keyOf(r,i), open = OPEN.has(key);
     html += `<div class="card">
-      <div class="hd" onclick="toggleOpen('${esc(key)}')">
+      <div class="hd${TAB==='clients'?' client-head':''}" onclick="toggleOpen('${esc(key)}')">
         <span class="idx">${i+1}</span>
         <span class="ttl">${esc(titleOf(TAB,r))}</span>
+        ${TAB==='clients'?presenceBadge(r):''}
         <span class="sum">${esc(summaryOf(TAB,r))}</span>
         ${actions(TAB,i,r)}
         <span class="chev">${open?'▾':'▸'}</span>
@@ -1307,7 +1370,19 @@ function addInfraPeer(){
   render();
 }
 function delInfraPeer(i){ ST.infra_peers.splice(i,1); render(); }
-function setInfraPeer(i,k,v){ ST.infra_peers[i][k]=v; }
+function infraHost(p){
+  const zone=(ST.dns?.root||'').trim().toLowerCase().replace(/\.$/,'');
+  const label=(p.hostname||'').trim().toLowerCase().replace(/\.$/,'') || (p.name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').slice(0,63).replace(/^-|-$/g,'');
+  if(!zone) return 'Зона DNS выключена';
+  return label?`${label}.${zone}`:`имя.${zone}`;
+}
+function setInfraPeer(i,k,v){
+  const p=ST.infra_peers[i];p[k]=v;
+  if(k==='hostname'||k==='name'){
+    const el=document.getElementById('infra-fqdn-'+i);if(el) el.textContent=infraHost(p);
+  }
+  if(k==='enabled') paintPresence();
+}
 
 function infraEgressOpts(cur){
   const opts=[['','как у сети'],['direct','direct — NAT хаба']];
@@ -1332,18 +1407,17 @@ function renderInfra(v){
     </div></div>
     <div class="row"><button class="b" onclick="addInfraPeer()">+ пир</button>
       <span class="mut">Ключи и адрес выдаются при сохранении. Новый пир не требует обновления подписок и применяется без перезапуска интерфейса.</span></div>
-    ${peers.length?`<table class="tbl"><thead><tr><th>имя</th><th>адрес</th><th>DNS</th><th>вкл</th><th>личный выход</th><th></th></tr></thead><tbody>
-      ${peers.map((p,i)=>`<tr>
-        <td><input value="${esc(p.name||'')}" oninput="setInfraPeer(${i},'name',this.value)" placeholder="srv-db"></td>
-        <td class="mut">${esc(p.address||'выдастся при сохранении')}</td>
-        <td><input value="${esc(p.dns||'')}" onchange="setInfraPeer(${i},'dns',this.value.trim())"
-            aria-label="DNS пира" placeholder="DNS хаба по умолчанию"></td>
-        <td><input type="checkbox" ${p.enabled!==false?'checked':''} onchange="setInfraPeer(${i},'enabled',this.checked)"></td>
-        <td><select onchange="setInfraPeer(${i},'egress',this.value)">${infraEgressOpts(p.egress)}</select></td>
-        <td>${ic.enabled && p.id && p.enabled ? `<a class="b" href="/api/infra/${encodeURIComponent(p.id)}/wg-conf">Скачать .conf хоста</a>` : ''}
-            <button class="b" onclick="delInfraPeer(${i})">×</button></td>
-      </tr>`).join('')}
-    </tbody></table>`:'<div class="mut">пиров пока нет</div>'}`;
+    ${peers.length?presenceInfo():'<div class="mut">пиров пока нет</div>'}
+    ${peers.map((p,i)=>`<section class="card infra-peer">
+      <div class="peer-top">
+        ${presenceBadge(p)}<strong>${esc(p.address||'Адрес после сохранения')}</strong>
+        <label><input type="checkbox" ${p.enabled!==false?'checked':''} onchange="setInfraPeer(${i},'enabled',this.checked)"> Включён</label><span class="sp"></span>
+        ${ic.enabled && p.id && p.enabled ? `<a href="/api/infra/${encodeURIComponent(p.id)}/wg-conf">Скачать .conf</a>` : ''}
+        <button class="b remove" aria-label="Удалить пир" onclick="delInfraPeer(${i})">×</button></div>
+      <div class="f"><label for="peer-name-${i}">Название в панели</label><input id="peer-name-${i}" value="${esc(p.name||'')}" oninput="setInfraPeer(${i},'name',this.value)" placeholder="Сервер базы данных"></div>
+      <div class="f"><label for="peer-host-${i}">Имя хоста в DNS</label><input id="peer-host-${i}" value="${esc(p.hostname||'')}" maxlength="63" spellcheck="false" autocapitalize="none" oninput="setInfraPeer(${i},'hostname',this.value.trim().toLowerCase())" placeholder="srv-db" aria-describedby="infra-fqdn-${i}"><small id="infra-fqdn-${i}">${esc(infraHost(p))}</small></div>
+      <div class="f"><label for="peer-exit-${i}">Личный выход</label><select id="peer-exit-${i}" onchange="setInfraPeer(${i},'egress',this.value)">${infraEgressOpts(p.egress)}</select></div>
+    </section>`).join('')}`;
 }
 
 function renderDNS(v){

@@ -51,6 +51,7 @@ type Server struct {
 	TLSKey         string
 	BalancerHealth *balancing.Controller
 	balancerOnce   sync.Once
+	presenceCache  presenceCache
 
 	Bin  string               // путь к собственному бинарю (перезапуск панели)
 	Logf func(string, ...any) // журнал панели
@@ -66,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("GET /api/state", s.getState)
+	mux.HandleFunc("GET /api/presence", s.getPresence)
 	mux.HandleFunc("PUT /api/state", s.putState)
 	mux.HandleFunc("GET /api/balancers", s.getBalancers)
 	mux.HandleFunc("POST /api/balancers", s.createBalancer)

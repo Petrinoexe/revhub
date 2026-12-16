@@ -53,10 +53,10 @@ func inspectRoutingLocked(engine xrayroute.Engine, candidate []byte, configPath 
 	}
 	if change == xrayroute.CoreChanged {
 		if routesOnly {
-			return change, previous, protected, xrayroute.ErrCoreChanged
+			return change, previous, protected, coreReason(previous, candidate)
 		}
 		if protected && !policy.AllowRestart {
-			return change, previous, protected, fmt.Errorf("нужен явный полный apply (--allow-restart): %w", xrayroute.ErrCoreChanged)
+			return change, previous, protected, fmt.Errorf("нужен явный полный apply (--allow-restart): %w", coreReason(previous, candidate))
 		}
 	}
 	return change, previous, protected, nil

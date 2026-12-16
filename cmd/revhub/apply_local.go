@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"revhub/internal/gen"
+	"revhub/internal/presence"
 	"revhub/internal/store"
 	"revhub/internal/xrayroute"
 )
@@ -23,6 +25,17 @@ import (
 //   - печатает вывод применённого скрипта в stdout, чтобы панель показала его
 //     пользователю.
 func cmdApplyLocal(args []string) {
+	// Exactly one fixed read-only verb. Never enter config application,
+	// even if collection fails or there is a pending routing transaction.
+	if len(args) == 1 && args[0] == "--presence" {
+		if os.Geteuid() != 0 {
+			log.Fatal("presence requires root")
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(presence.Collect()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("apply-local", flag.ExitOnError)
 	statePath := fs.String("state", "/etc/revhub/state.json", "файл состояния")
 	node := fs.String("node", "node-1", "id локального узла")
