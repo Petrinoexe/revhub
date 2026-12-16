@@ -39,6 +39,7 @@ import (
 	"revhub/internal/secrets"
 	"revhub/internal/store"
 	"revhub/internal/term"
+	"revhub/internal/webupdate"
 )
 
 // version подставляется при сборке: -X main.version=<tag>.
@@ -57,6 +58,13 @@ func main() {
 		cmdMenu(os.Args[2:])
 	case "update":
 		cmdUpdate(os.Args[2:])
+	case "web-update-start", "web-update-worker":
+		if len(os.Args) != 2 || os.Geteuid() != 0 {
+			log.Fatal("нужен root, параметры не допускаются")
+		}
+		if err := webUpdateCommand(os.Args[1]); err != nil {
+			log.Fatal(err)
+		}
 	case "security":
 		cmdSecurity(os.Args[2:])
 	case "serve":
@@ -77,6 +85,8 @@ func main() {
 		cmdDemo(os.Args[2:])
 	case "passwd":
 		cmdPasswd(os.Args[2:])
+	case "reset-admin":
+		cmdResetAdmin(os.Args[2:])
 	case "restart":
 		cmdRestart(os.Args[2:])
 	case "panel":
@@ -108,6 +118,7 @@ func usage() {
   revhub tls info       --cert FILE [--json]
   revhub tls acme       --domain d --email e [--method http|dns] [--dns dns_cf]
   revhub passwd   [--state state.json] [--user admin] [--random --password-file f]
+  revhub reset-admin [--state /etc/revhub/state.json] [--output NEW_FILE]
   revhub render   --node <id> [--state state.json] [--out out]
   revhub apply-local [--node <id>] [--state state.json] [--routes-only | --allow-restart]
   revhub apply-routes-file --candidate FILE [--config FILE] # root-only remote/rollback helper
@@ -166,6 +177,10 @@ func cmdServe(args []string) {
 		Logf: func(s string) { log.Print(s) },
 	}
 	srv.Mon = &monitor.Monitor{Store: st}
+	srv.Version = version
+	if !*noAuth && *applyMode != "off" && *statePath == menuStatePath && bin == webupdate.Binary {
+		srv.Update = webupdate.Local()
+	}
 
 	if *noAuth {
 		host, _, _ := net.SplitHostPort(listen)
@@ -253,6 +268,9 @@ func cmdPasswd(args []string) {
 
 	var password string
 	if *random {
+		if *passFile == "" {
+			log.Fatal("с --random нужен --password-file")
+		}
 		b := make([]byte, 18)
 		if _, err := rand.Read(b); err != nil {
 			log.Fatal(err)
@@ -275,16 +293,18 @@ func cmdPasswd(args []string) {
 		password = p1
 	}
 
+	if *random {
+		if err := privateOutput(*passFile, password+"\n"); err != nil {
+			log.Fatal(err)
+		}
+	}
 	if _, err := auth.Create(*statePath, *user, password); err != nil {
+		if *random {
+			_ = os.Remove(*passFile)
+		}
 		log.Fatal(err)
 	}
 	if *random {
-		if *passFile == "" {
-			log.Fatal("с --random нужен --password-file, чтобы не печатать пароль в терминал")
-		}
-		if err := os.WriteFile(*passFile, []byte(password+"\n"), 0o600); err != nil {
-			log.Fatal(err)
-		}
 		fmt.Printf("пароль записан в %s (права 0600), пользователь %s\n", *passFile, *user)
 		return
 	}

@@ -62,8 +62,6 @@
   .presence:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
   .presence[data-status=online]{color:#56d785}.presence[data-status=online]:before{box-shadow:0 0 0 3px #3fb9501a}
   .presence[data-status=pending]{color:#efb94b}.presence[data-status=offline]{color:#b4bdc8}
-  .presence-info{display:flex;flex-wrap:wrap;gap:5px 16px;align-items:baseline;color:var(--mut);font-size:12px;margin:12px 0}
-  .presence-info b{color:var(--fg)}
   .infra-peer{padding:12px 14px;display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:10px 16px;align-items:start}
   .infra-peer .peer-top{grid-column:1/-1;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap}
   .peer-top .sp{flex:1}.peer-top a{color:#75afff;text-decoration:none}.peer-top a:hover{text-decoration:underline}
@@ -300,14 +298,10 @@ function presenceLabel(item){
 function presenceBadge(r){
   return `<span class="presence" data-presence="${esc(r.id)}">${r.enabled===false?'Выключен':'Нет данных'}</span>`;
 }
-function presenceInfo(){
-  const kind=TAB==='infra'?'Рукопожатие WireGuard':'Принятое соединение Xray';
-  return `<div class="presence-info"><b id="presence-count">Статус сети</b><span>${kind} за последние 3 мин · обновление каждые 15 с</span></div>`;
-}
 function paintPresence(){
   const rows=(TAB==='infra'?ST.infra_peers:ST.clients)||[];
   const statuses=presenceData?.[TAB]||{};
-  let online=0, known=0;
+
   const byID=new Map(rows.map(r=>[r.id,r]));
   for(const badge of document.querySelectorAll('[data-presence]')){
     const id=badge.dataset.presence, r=byID.get(id);
@@ -317,11 +311,7 @@ function paintPresence(){
     badge.title=item?.last_seen ? 'Последняя активность: '+new Date(item.last_seen*1000).toLocaleString('ru-RU') :
       item?.status==='pending'?'Клиент есть в панели, но отсутствует в установленной конфигурации Xray':
       !item||item.status==='unknown'?'Нет достоверных локальных данных. Удалённые узлы не опрашиваются.':'';
-    if(item?.status==='online') online++;
-    if(['online','offline'].includes(item?.status)) known++;
   }
-  const count=document.getElementById('presence-count');
-  if(count) count.textContent=known?`В сети: ${online} из ${known} проверенных`:'Статус сети';
 }
 function schedulePresence(){
   if(!presenceEnabled) return;
@@ -610,7 +600,7 @@ function renderBalancerPreview(){
   let html = `<h2>${sticky?'Постоянные назначения · sticky':'Предпросмотр первоначального распределения'}</h2>`;
   html += sticky
     ? '<div class="hint">Это сохранённые желаемые назначения, а не доказательство передачи трафика. Проверяйте статус применения в шапке: ошибка применения не доказывает, что трафик идёт по показанному туннелю. «Назначено домой» — постоянная группа; «Сейчас» — эффективный выход после отказа. Каждый clientID учитывается один раз в основных, резерве или блокировке. Автоматического возврата нет.</div>'
-    : '<div class="hint">Только чтение сохранённой конфигурации, не активная маршрутизация. Показаны все клиенты, прикреплённые к включённым инбаундам выбранного узла, в том числе выключенные и истёкшие с пометкой. Каждый clientID учитывается один раз. Резерв в первоначальном распределении — всегда 0 клиентов.</div>';
+    : '';
   if(p?.mode==='sticky' && !p.routing_enabled) html += '<div class="hint">Назначения сохранены от прежней активации, но пул сейчас не подключён к маршрутам. Эта таблица не означает передачу трафика через него.</div>';
   if(!d) html += '<div class="mut">Выберите сохранённый балансировщик, чтобы запросить предпросмотр.</div>';
   else if(!d.id || balancerDirty()) html += '<div class="mut">Сначала сохраните балансировщик. Предпросмотр несохранённого черновика не выполняется; предыдущий результат скрыт.</div>';
@@ -682,11 +672,11 @@ function renderBalancerHealth(){
   const d = BAL.draft, h = BAL.health, ready = balancerHealthReady();
   const disabled = !ready || BAL.busy || BAL.healthLoading;
   const checkDisabled = disabled || !balancerActive(d?.id) || !BAL.automaticFailoverAvailable || h?.enabled===false;
-  let html = `<h2>Здоровье туннелей</h2><div class="hint">Последний статус из кэша контроллера: обновление статуса не запускает сетевые проверки. Это проверка выхода через туннель, не SSH узла и не измерение скорости. Обновляйте вручную; фоновые проверки выполняет сервер. Автоматического возврата нет.</div>
+  let html = `<h2>Здоровье туннелей</h2>
     <div class="row"><button id="balancer-health-refresh" class="b" onclick="loadBalancerHealth()" ${disabled?'disabled':''}>Обновить статус (кэш)</button><button id="balancer-health-check" class="b" onclick="loadBalancerHealth(true)" ${checkDisabled?'disabled':''}>Проверить сейчас</button>
       <button id="balancer-return-all" class="b" onclick="returnBalancer()" ${balancerCanReturn()?'':'disabled'}>Вернуть все группы домой</button></div>
-    <div class="hint">Ручной возврат требует, чтобы последняя проверка была успешна: без ошибок и неудач подряд. Состояние «Работает» может сохраняться до порога автопереключения и само по себе не разрешает возврат. Для возврата всех групп должны быть здоровы все основные; отдельную здоровую группу можно вернуть кнопкой в таблице. Сервер проверяет здоровье повторно.</div>`;
-  if(!d) html += '<div class="mut">Выберите сохранённый пул.</div>';
+    `;
+  if(!d) html += '<div class="mut">Выберите пул.</div>';
   else if(!ready) html += '<div class="mut">Сначала сохраните балансировщик. Статус другого черновика скрыт.</div>';
   else{
     if(BAL.healthLoading) html += '<div class="hint" role="status">Получаю здоровье… Проверка может занять несколько секунд.</div>';
@@ -709,12 +699,7 @@ function renderBalancerHealth(){
 }
 function renderBalancers(v){
   const rows = ST.balancers||[], d = BAL.draft;
-  v.innerHTML = `<div class="card balancer-banner" role="note">${!BAL.loaded ? 'Загрузка возможностей сервера…' : BAL.routingAvailable
-      ? 'Этап 2: постоянные назначения (sticky), резерв только при отказе и ручной возврат. Само создание пула не подключает маршруты.'
-      : 'Маршрутизация балансировщиков недоступна на этом сервере. Доступны настройки и первоначальный предпросмотр.'}
-      ${BAL.automaticFailoverAvailable ? '<div>Автоматическое переключение при подтверждённом отказе поддерживается сервером. Фактическое включение проверяйте в здоровье выбранного пула; автоматического возврата нет.</div>' : ''}</div>
-    <div class="hint">Создайте пул → откройте «Маршруты» → выберите балансировщик как исходящий в нужном правиле (условия и порядок сохраняются) → нажмите «Сохранить» → проверьте статус применения в шапке → просмотрите sticky-назначения и здоровье туннелей.</div>
-    <div class="hint">Первоначально и для новых клиентов — равное количество, без скорости и нагрузки. Существующие назначения сохраняются: постоянное равенство после удаления клиентов не гарантируется. Используйте кнопку сохранения в форме балансировщика. Несохранённые изменения других вкладок не применяются.</div>
+  v.innerHTML = `${BAL.loaded && !BAL.routingAvailable ? '<div class="card balancer-banner">Маршрутизация балансировщиков недоступна на этом сервере.</div>' : ''}
     <div id="balancer-error" class="balancer-message" role="alert"></div><div id="balancer-notice" class="balancer-message" role="status"></div>
     <div class="balancer-layout"><section id="balancer-list" aria-label="Сохранённые балансировщики">
       <div class="row"><h2 style="margin:0;flex:1">Балансировщики</h2><button class="b" data-balancer-action onclick="loadBalancers()" ${BAL.busy || BAL.loading?'disabled':''}>Обновить список</button><button id="balancer-new" class="b" data-balancer-action onclick="editBalancer()" ${!BAL.loaded || !(ST.nodes||[]).length || BAL.busy?'disabled':''}>+ Создать балансировщик</button></div>
@@ -887,8 +872,6 @@ function renderList(v){
   let html = `<div class="row"><button class="b" onclick="addRow('${TAB}')">+ добавить</button>
     <span class="mut">${hintFor(TAB)}</span></div>`;
   if(TAB==='nodes') html += wizardHTML();
-  if(TAB==='clients') html += presenceInfo();
-  if(TAB==='routes') html += '<div class="hint">Для интернет-трафика срабатывает первое подходящее правило сверху. Для разделения по России добавьте geoip:ru-blocked → туннель, затем geoip:ru → direct, затем правило без условий → туннель.</div>';
   if(!rows.length) html += '<div class="mut">пока пусто</div>';
   rows.forEach((r,i)=>{
     const key = keyOf(r,i), open = OPEN.has(key);
@@ -1298,8 +1281,6 @@ function hintFor(tab){
     nodes:'Узел — хост в сети. Панель ходит на него по SSH: ставит ядро и wireguard, кладёт конфиг и проверяет. Статус обновляется фоном каждые 20 секунд.',
     inbounds:'Выбери сервер, на котором клиент подключится к инбаунду. Для маршрута через выходной туннель выбери хаб — начало этого туннеля.',
     tunnels:'wg — слушает to, звонит from. wg-reverse — наоборот (нужно, если to за NAT). Трафик всегда from → to.',
-    clients:'UUID и sub_token создаются сами при сохранении, если пусты.',
-    routes:'Первое совпавшее правило выигрывает. Сохранение сразу применяет правила на узлы.'
   }[tab]||'';
 }
 
@@ -1407,7 +1388,7 @@ function renderInfra(v){
     </div></div>
     <div class="row"><button class="b" onclick="addInfraPeer()">+ пир</button>
       <span class="mut">Ключи и адрес выдаются при сохранении. Новый пир не требует обновления подписок и применяется без перезапуска интерфейса.</span></div>
-    ${peers.length?presenceInfo():'<div class="mut">пиров пока нет</div>'}
+    ${peers.length?'':'<div class="mut">пиров пока нет</div>'}
     ${peers.map((p,i)=>`<section class="card infra-peer">
       <div class="peer-top">
         ${presenceBadge(p)}<strong>${esc(p.address||'Адрес после сохранения')}</strong>
@@ -1431,9 +1412,7 @@ function renderDNS(v){
   v.innerHTML = `
   <div class="card"><div class="body">
     <div class="hint">Корневой домен включает авторитетную зону инфраструктуры: имена инфра-пиров
-      (<b>имя.зона</b>) и панели (<b>панель.зона</b>) отдаёт dnsmasq на <b>wg-infra</b>.
-      Xray направляет клиентский DNS с порта 53 на dnsmasq.
-      В Throne укажите этот резолвер как Remote DNS по TCP${ic.subnet ? ' и направьте '+esc(ic.subnet)+' через прокси в настройках TUN' : ''}.</div>
+      (<b>имя.зона</b>) и панели (<b>панель.зона</b>) отдаёт dnsmasq на <b>wg-infra</b>.</div>
     ${disabledHint}
     <div class="grid">
       <div class="f"><label>Корневой домен (зона)</label><input value="${esc(d.root)}" placeholder="infra.cringe" onchange="setDNS('root',this.value.trim().toLowerCase())"></div>
@@ -1469,7 +1448,6 @@ async function loadDNSStatus(){
         ? `зона <b>${esc(j.zone)}</b> на узле ${esc(nodeLabel(j.node_id))} · порт ${esc(j.port)} · dnsmasq: ${esc(dnsmasq)}`
         : 'зона выключена — задай корневой домен и сохрани'}</div>
       ${j.records && j.records.length ? `<div class="grp">Зона</div><table class="tbl"><tr><th>имя</th><th>адрес</th><th>кто</th></tr>${rows}</table>` : ''}
-      ${j.address ? `<div class="mut">Remote DNS для Throne <code>tcp://${esc(j.address)}:${esc(j.port)}</code></div>` : ''}
       ${j.conf ? `<div class="grp">Конфиг dnsmasq → ${esc(j.path)}</div><pre>${esc(j.conf)}</pre>
         <div class="grp">Зона → /etc/dnsmasq.d/revhub/hosts</div><pre>${esc(j.hosts)}</pre>` : ''}`;
   }catch(e){ box.textContent = e.message; }
@@ -1500,9 +1478,6 @@ function renderPanel(v){
   const port = (String(p.listen).split(':').pop()||'2096');
   v.innerHTML = `
   <div class="card"><div class="body">
-    <div class="hint">Где слушает панель. <b>127.0.0.1</b> — только с самой машины (или через SSH-туннель).
-      <b>Адрес WireGuard</b> (например 10.88.0.1) — панель недоступна из интернета: попасть в неё можно только изнутри VPN,
-      и это видно по адресу в браузере. Адрес применяется перезапуском панели.</div>
     <div class="grid">
       <div class="f wide"><label>Адрес прослушивания</label><input value="${esc(p.listen)}" onchange="ST.panel.listen=this.value.trim()"></div>
     </div>
@@ -1520,7 +1495,53 @@ function renderPanel(v){
     </div>
     ${(p.expose || !isLoopbackAddr(p.listen)) && !PANEL_TLS ? `<div class="hint" style="color:var(--warn)">TLS у панели не включён: пароль пойдёт открытым текстом. Переустанови панель с --panel-tls или держи её внутри WireGuard.</div>` : ''}
     <div class="hint" id="panel-state">сейчас открыто по ${esc(location.host)} · ${PANEL_TLS?'https':'http'}</div>
-  </div></div>`;
+  </div></div>
+  <section class="card" style="padding:14px">
+    <div class="row" style="margin-bottom:6px"><strong>Обновление панели</strong><span id="update-version" class="pill">…</span>
+      <button class="b p" id="update-start" disabled onclick="startPanelUpdate()">Обновить из master</button></div>
+    <div class="mut" id="update-status" role="status"></div>
+  </section>`;
+  pollPanelUpdate();
+}
+let updateTimer, updateSeq=0, updating=false, updateJob='', lastUpdateID='', uncertain=false;
+async function startPanelUpdate(){
+  if(updating || !confirm('Обновить из master и выполнить repair? Панель перезапустится. Xray может перезапуститься и оборвать VPN-соединения. Несохранённые изменения будут потеряны.')) return;
+  updating=true;
+  document.getElementById('update-start').disabled=true;
+  document.getElementById('update-status').textContent='Запускаю обновление…';
+  await pollPanelUpdate(true);
+}
+async function pollPanelUpdate(start=false){
+  clearTimeout(updateTimer);
+  if(TAB!=='panel') return;
+  const seq=++updateSeq;
+  const status=document.getElementById('update-status'),button=document.getElementById('update-start');
+  try{
+    const opts=start?{method:'POST',headers:{'X-Revhub-Confirm':'update-repair-restart'}}:{cache:'no-store'};
+    const j=await api('/api/panel/update',{...opts,signal:AbortSignal.timeout(15000)});
+    if(seq!==updateSeq || TAB!=='panel') return;
+    document.getElementById('update-version').textContent=j.version||'—';
+    const stages={launch:'Запуск',git:'Получение исходников',build:'Сборка',validate:'Проверка',backup:'Резервная копия',install:'Установка',repair:'Repair и перезапуск',verify:'Проверка служб',rollback:'Откат бинаря'};
+    const stage=stages[j.stage]||'Обновление';
+    if(uncertain && (j.id||'')===lastUpdateID){
+      status.textContent='Запуск не подтверждён';updating=false;button.disabled=!j.available;return;
+    }
+    uncertain=false;lastUpdateID=j.id||'';
+    updating=j.phase==='running';
+    if(updating || start) updateJob=j.id;
+    button.disabled=!j.available || updating;
+    status.textContent=!j.available?'Недоступно в этом режиме':updating?stage+'…':
+      j.phase==='success' && (!updateJob || j.id===updateJob)?'Обновление завершено. Обновите страницу.':
+      j.phase==='failed'?stage+': ошибка. См. journalctl -u revhub-web-update.':
+      j.phase==='interrupted'?'Обновление прервано':j.phase==='rolled_back'?'Ошибка обновления. Возвращён прежний бинарь.':'';
+    if(!updating) updateJob='';
+  }catch(e){
+    if(seq!==updateSeq || TAB!=='panel') return;
+    status.textContent=start?e.message:'Панель недоступна. Повторяю проверку…';
+    if(start) {uncertain=true;button.disabled=true;}
+    updateTimer=setTimeout(pollPanelUpdate,4000);return;
+  }
+  if(updating) updateTimer=setTimeout(pollPanelUpdate,2500);
 }
 function isLoopbackAddr(addr){
   const host = String(addr||'').split(':')[0];

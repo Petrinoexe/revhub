@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"revhub/internal/auth"
 	"revhub/internal/certs"
 	"revhub/internal/model"
 	"revhub/internal/term"
@@ -43,6 +44,7 @@ func cmdMenu(args []string) {
  11) Последние логи
  12) Перезапустить панель
  13) UFW и fail2ban (SSH)
+ 14) Сбросить логин и пароль администратора (случайные)
   0) Выход
 
 выбор: `)
@@ -54,7 +56,20 @@ func cmdMenu(args []string) {
 		case "2":
 			menuPanel(in)
 		case "3":
-			cmdPasswd(nil)
+			c, err := auth.Load(menuStatePath)
+			if err != nil {
+				fmt.Println(err)
+			} else {
+				cmdPasswd([]string{"--state", menuStatePath, "--user", c.User})
+				cmdRestart(nil)
+			}
+			pause(in)
+		case "14":
+			if confirm(in, "Сменить логин и пароль, завершить сеансы и перезапустить панель?") {
+				if err := resetAdmin(menuStatePath, ""); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+				}
+			}
 			pause(in)
 		case "4":
 			showMenuTLS()

@@ -90,9 +90,7 @@ const routes=ST.routes, dns=ST.dns;
 acceptBalancers({balancers:[pool],routing_available:true,automatic_failover_available:true,routing_enabled:false,active_balancer_ids:[]});
 editBalancer(0);
 assert.equal(balancerActive(pool.id),false,'unsaved route must never activate a pool');
-assert.match(element('view').innerHTML,/Этап 2/);
-assert.match(element('view').innerHTML,/Создайте.*Маршруты.*Сохранить.*применения/s);
-assert.match(element('view').innerHTML,/создание.*не подключает/i);
+assert.doesNotMatch(element('view').innerHTML,/Этап 2|Создайте пул|Само создание пула/);
 assert.match(element('view').innerHTML,/Не подключён к маршрутам/);
 acceptBalancers({balancers:[pool],routing_available:true,automatic_failover_available:true,routing_enabled:true,active_balancer_ids:['pool'],apply:{running:false,nodes:[{node_id:'hub',ok:false,err:'apply rejected'}]}});
 render();
@@ -207,9 +205,9 @@ assert.ok(!calls[0].method || calls[0].method==='GET');
 assert.equal(calls[0].body,undefined);
 let html=element('balancer-health').innerHTML;
 assert.match(html,/Здоровье туннелей/);
-assert.match(html,/Последний.*кэш/s);
-assert.match(html,/не запускает.*провер/s);
-assert.match(html,/не SSH/);
+assert.doesNotMatch(html,/Последний.*кэш/s);
+assert.doesNotMatch(html,/не запускает.*провер/s);
+assert.doesNotMatch(html,/не SSH/);
 assert.match(html,/10.*3/s);
 assert.match(html,/Работает/);
 assert.match(html,/Неизвестно/);
@@ -348,12 +346,12 @@ assert.equal(check.state,latest.state,'the server-reported state is not rewritte
 	}
 }
 
-func TestBalancersUIManualReturnExplainsDebouncedStatus(t *testing.T) {
+func TestBalancersUICompactHealth(t *testing.T) {
 	runBalancersUIJS(t, `
 renderBalancerHealth();
 const html=element('balancer-health').innerHTML;
-assert.match(html,/последняя проверка была успешна: без ошибок и неудач подряд/);
-assert.match(html,/«Работает».*порога автопереключения.*само по себе не разрешает возврат/);
+assert.match(html,/Выберите пул/);
+assert.doesNotMatch(html,/Ручной возврат требует/);
 `)
 }
 
@@ -829,8 +827,8 @@ assert.ok(html.includes('client/&lt;id&gt;'));
 assert.match(html, /выключен/);
 assert.match(html, /срок истёк/);
 assert.match(html, /0 клиентов/);
-assert.match(html, /включённым инбаундам/);
-assert.match(html, /один раз/);
+assert.doesNotMatch(html, /включённым инбаундам/);
+assert.doesNotMatch(html, /один раз/);
 balancerName('Unsaved');
 assert.equal(BAL.preview, null);
 assert.ok(!element('balancer-preview').innerHTML.includes('normal@example.test'));

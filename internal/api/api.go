@@ -31,6 +31,7 @@ import (
 	"revhub/internal/sshx"
 	"revhub/internal/store"
 	"revhub/internal/sub"
+	"revhub/internal/webupdate"
 )
 
 //go:embed ui/index.html ui/login.html
@@ -38,6 +39,8 @@ var uiFS embed.FS
 
 type Server struct {
 	Store          *store.Store
+	Version        string
+	Update         *webupdate.Service
 	OutDir         string
 	Auth           *auth.Credentials // nil только при --noauth
 	Limiter        *auth.Limiter
@@ -91,6 +94,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/dns/check", s.dnsCheck)
 	mux.HandleFunc("GET /api/infra/{peer}/wg-conf", s.infraPeerConfig)
 	mux.HandleFunc("POST /api/panel/restart", s.panelRestart)
+	mux.HandleFunc("GET /api/panel/update", s.panelUpdate)
+	mux.HandleFunc("POST /api/panel/update", s.panelUpdate)
 	mux.HandleFunc("POST /api/node/secret", s.setSecret)
 	mux.HandleFunc("POST /api/node/provision", s.provisionNode)
 	mux.HandleFunc("POST /api/node/check", s.checkNodes)

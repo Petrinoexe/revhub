@@ -816,7 +816,7 @@ func TestApplySudoersBodyRestrictsCommands(t *testing.T) {
 			rule = line
 		}
 	}
-	want := "revhub ALL=(root) NOPASSWD: /usr/local/bin/revhub apply-local *, /usr/local/bin/revhub restart"
+	want := "revhub ALL=(root) NOPASSWD: /usr/local/bin/revhub apply-local *, /usr/local/bin/revhub restart, /usr/local/bin/revhub web-update-start"
 	if rule != want {
 		t.Fatalf("правило: %q", rule)
 	}

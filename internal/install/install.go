@@ -1220,8 +1220,8 @@ func applySudoersBody(panelUser, bin string) string {
 	return fmt.Sprintf(`# revhub: панель применяет конфиг ядра и WireGuard через собственный бинарь
 # apply-local заново рендерит root-owned артефакты из state.json.
 # restart без аргументов перезапускает только revhub.service.
-%s ALL=(root) NOPASSWD: %s apply-local *, %s restart
-`, panelUser, bin, bin)
+%s ALL=(root) NOPASSWD: %s apply-local *, %s restart, %s web-update-start
+`, panelUser, bin, bin, bin)
 }
 
 // unitPanelUser — пользователь из строки User= юнита ("" если юнита нет).

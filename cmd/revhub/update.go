@@ -15,14 +15,15 @@ import (
 const defaultRepoURL = "https://github.com/Petrinoexe/revhub.git"
 
 type updateOptions struct {
-	Repo     string
-	Branch   string
-	Source   string
-	GoBin    string
-	Bin      string
-	Etcdir   string
-	NoRepair bool
-	DryRun   bool
+	Repo      string
+	Branch    string
+	Source    string
+	GoBin     string
+	Bin       string
+	Etcdir    string
+	NoRepair  bool
+	DryRun    bool
+	AfterSync func() error // optional progress notification for the web job
 }
 
 func defaultUpdateOptions() updateOptions {
@@ -80,6 +81,11 @@ func runUpdate(o updateOptions, out io.Writer) error {
 
 	if err := syncSource(o, out); err != nil {
 		return err
+	}
+	if o.AfterSync != nil {
+		if err := o.AfterSync(); err != nil {
+			return err
+		}
 	}
 	goBin, err := findGo(o.GoBin)
 	if err != nil {
