@@ -142,8 +142,16 @@ func observe(now time.Time, config, logs, wg []byte) Sample {
 		if !ok {
 			continue
 		}
-		tag, _, ok := strings.Cut(route, " ")
+		path, _, ok := strings.Cut(route, "]")
 		if !ok {
+			continue
+		}
+		// Inbound tags can contain spaces. Only a route separator ends the tag.
+		tag := path
+		for _, sep := range []string{" -> ", " >> ", " ==> "} {
+			tag, _, _ = strings.Cut(tag, sep)
+		}
+		if tag == path {
 			continue
 		}
 		var key string

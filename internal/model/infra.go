@@ -117,8 +117,10 @@ func (s *State) normalizeInfra() {
 			key, _, _ := GenWGKeys() // PSK — отдельный случайный 32-байтный ключ
 			pr.PresharedKey = key
 		}
+		// Раньше автозаполнение сохраняло NormalizeName даже для имён с пробелами.
+		legacy := !validLabel(pr.Hostname) && pr.Hostname == NormalizeName(pr.Name)
 		pr.Hostname = NormalizeName(pr.Hostname)
-		if pr.Hostname == "" {
+		if pr.Hostname == "" || legacy {
 			pr.Hostname = SlugLabel(pr.Name)
 			if pr.Hostname == "" {
 				pr.Hostname = SlugLabel(pr.ID)

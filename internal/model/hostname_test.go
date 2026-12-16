@@ -2,6 +2,38 @@ package model
 
 import "testing"
 
+func TestLegacyInfraHostnames(t *testing.T) {
+	for _, root := range []string{"", "lab.test"} {
+		t.Run("zone="+root, func(t *testing.T) {
+			st := State{
+				Nodes: []Node{{ID: "hub"}},
+				Infra: &InfraConfig{Enabled: true, NodeID: "hub"},
+				DNS:   &DNSConfig{Root: root},
+				InfraPeers: []InfraPeer{
+					{Name: "DB Server", Hostname: "db server", Enabled: true},
+					{Name: "Сервер", Hostname: "сервер", ID: "infra_2", Enabled: true},
+					{Name: "DB--03", Hostname: "db--03", Enabled: true},
+					{Name: "Backup Server", Hostname: "custom", Enabled: true},
+				},
+			}
+			st.Normalize()
+			if err := st.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range []string{"db-server", "infra-2", "db--03", "custom"} {
+				if got := st.InfraPeers[i].Hostname; got != want {
+					t.Errorf("peer %d: got %q, want %q", i, got, want)
+				}
+			}
+			st.InfraPeers[0].Hostname = "other name"
+			st.Normalize()
+			if st.Validate() == nil {
+				t.Fatal("accepted unrelated invalid hostname")
+			}
+		})
+	}
+}
+
 func TestInfraHostnameForZone(t *testing.T) {
 	st := State{Nodes: []Node{{ID: "hub"}}, Infra: &InfraConfig{Enabled: true, NodeID: "hub"}, DNS: &DNSConfig{Root: "lab.test"}, InfraPeers: []InfraPeer{{Name: "DB server", Enabled: true, Hostname: "DB-01"}, {Name: "Backup", Enabled: true, Hostname: "backup", DNS: "9.9.9.9"}}}
 	st.Normalize()

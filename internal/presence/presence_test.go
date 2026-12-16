@@ -10,6 +10,23 @@ import (
 
 const installed = `{"inbounds":[{"protocol":"wireguard","tag":"wg","settings":{"peers":[{"publicKey":"pub1","allowedIPs":["10.88.0.2/32"]},{"publicKey":"pub2","allowedIPs":["10.88.0.3/32"]}]}},{"protocol":"vless","tag":"vless-main","settings":{"clients":[{"id":"uuid-marker","email":"user@example.test"}]}}]}`
 
+func TestInboundTagWithSpaces(t *testing.T) {
+	const config = `{"inbounds":[
+		{"protocol":"wireguard","tag":"office","settings":{"peers":[{"publicKey":"a","allowedIPs":["10.88.0.2/32"]}]}},
+		{"protocol":"wireguard","tag":"office wg","settings":{"peers":[{"publicKey":"b","allowedIPs":["10.88.0.2/32"]}]}}
+	]}`
+	for _, sep := range []string{" -> ", " >> ", " ==> "} {
+		log := "990.123456 host xray[1]: from tcp:10.88.0.2:4001 accepted tcp:example.test:443 [office wg" + sep + "direct]"
+		d := observe(time.Unix(1000, 0), []byte(config), []byte(log), nil)
+		if got := d.Installed[fingerprint("office wg", "10.88.0.2/32", "b")]; got != 990 {
+			t.Errorf("%q: office wg last seen = %d, want 990", sep, got)
+		}
+		if got := d.Installed[fingerprint("office", "10.88.0.2/32", "a")]; got != 0 {
+			t.Errorf("%q: activity misattributed to office at %d", sep, got)
+		}
+	}
+}
+
 func TestLocalActivity(t *testing.T) {
 	now := time.Unix(1000, 0)
 	st := model.State{Nodes: []model.Node{{ID: "hub"}, {ID: "remote"}}, Inbounds: []model.Inbound{{NodeID: "hub", ID: "iw", Kind: "wireguard", Tag: "wg", Enabled: true}, {NodeID: "hub", ID: "iv", Kind: "vless", Tag: "vless-main", Enabled: true}, {NodeID: "remote", ID: "remote", Kind: "vless", Tag: "other", Enabled: true}}, Infra: &model.InfraConfig{NodeID: "hub", Enabled: true}, InfraPeers: []model.InfraPeer{{ID: "srv", PublicKey: "key1", Enabled: true}, {ID: "idle", PublicKey: "key2", Enabled: true}, {ID: "never", PublicKey: "key3", Enabled: true}, {ID: "missing", PublicKey: "key4", Enabled: true}}, Clients: []model.Client{{ID: "v", Email: "user@example.test", UUID: "uuid-marker", Enabled: true, Inbounds: []string{"iv"}}, {ID: "off", Enabled: false}, {ID: "elsewhere", Enabled: true, Inbounds: []string{"remote"}}}}
