@@ -61,7 +61,7 @@
   .presence{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--mut);font-size:12px}
   .presence:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
   .presence[data-status=online]{color:#56d785}.presence[data-status=online]:before{box-shadow:0 0 0 3px #3fb9501a}
-  .presence[data-status=pending]{color:#efb94b}.presence[data-status=offline]{color:#b4bdc8}
+  .presence[data-status=offline]{color:#b4bdc8}
   .infra-peer{padding:12px 14px;display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:10px 16px;align-items:start}
   .infra-peer .peer-top{grid-column:1/-1;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap}
   .peer-top .sp{flex:1}.peer-top a{color:#75afff;text-decoration:none}.peer-top a:hover{text-decoration:underline}
@@ -293,7 +293,7 @@ async function selectTab(tab){
 }
 let presenceEnabled=false, presenceTimer, presenceSeq=0, presenceData=null;
 function presenceLabel(item){
-  return ({online:'В сети',offline:'Не в сети',disabled:'Выключен',pending:'Не применён'})[item?.status] || 'Нет данных';
+  return ({online:'В сети',offline:'Не в сети',disabled:'Выключен'})[item?.status] || 'Нет данных';
 }
 function presenceBadge(r){
   return `<span class="presence" data-presence="${esc(r.id)}">${r.enabled===false?'Выключен':'Нет данных'}</span>`;
@@ -307,9 +307,9 @@ function paintPresence(){
     const id=badge.dataset.presence, r=byID.get(id);
     const disabled=r?.enabled===false || (TAB==='infra'&&!ST.infra?.enabled);
     const item=disabled?{status:'disabled'}:(id && Object.hasOwn(statuses,id)?statuses[id]:null);
-    badge.dataset.status=item?.status||'unknown'; badge.textContent=presenceLabel(item);
+    badge.dataset.status=item?.status==='pending'?'unknown':item?.status||'unknown'; badge.textContent=presenceLabel(item);
     badge.title=item?.last_seen ? 'Последняя активность: '+new Date(item.last_seen*1000).toLocaleString('ru-RU') :
-      item?.status==='pending'?'Клиент есть в панели, но отсутствует в установленной конфигурации Xray':
+      item?.status==='pending'?'Пока нет данных об активности':
       !item||item.status==='unknown'?'Нет достоверных локальных данных. Удалённые узлы не опрашиваются.':'';
   }
 }

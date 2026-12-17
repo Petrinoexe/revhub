@@ -107,7 +107,7 @@ func (j *transactionJournal) validate(path string) error {
 		return fmt.Errorf("unrecognized routing journal phase")
 	}
 	change, err := Classify(j.Previous, j.Candidate)
-	if err != nil || (change != RoutingOnly && change != ClientsAdded) {
+	if err != nil || (change != RoutingOnly && change != ClientsChanged) {
 		return fmt.Errorf("routing journal does not describe a supported hot-only delta")
 	}
 	for _, data := range [][]byte{j.Previous, j.Candidate} {
@@ -248,7 +248,7 @@ func (j *transactionJournal) disk(path string) ([]byte, os.FileInfo, error) {
 }
 
 type transactionLive struct {
-	additions                        []clientDelta
+	clients                          []clientDelta
 	clientsReady                     bool
 	server                           string
 	previous, next                   map[string]any
@@ -270,8 +270,8 @@ func (e Engine) knownTransaction(path string, j *transactionJournal) (transactio
 	if err != nil {
 		return live, err
 	}
-	live.additions, _ = additions(live.previous, live.next)
-	_, live.clientsReady, err = e.CLI.clientState(live.server, live.additions)
+	live.clients, _ = clientChanges(live.previous, live.next)
+	_, live.clientsReady, err = e.CLI.clientState(live.server, live.clients)
 	if err != nil {
 		return live, err
 	}
@@ -334,7 +334,7 @@ func (e Engine) restoreTransaction(path string, j *transactionJournal, dir strin
 	if err := writeJournal(path, j); err != nil {
 		return err
 	}
-	if err := e.CLI.syncClients(live.server, live.additions, true); err != nil {
+	if err := e.CLI.syncClients(live.server, live.clients, true, true); err != nil {
 		return fmt.Errorf("client rollback: %w", err)
 	}
 	if err := e.CLI.syncProbes(live.server, dir, live.liveProbes, live.oldProbes); err != nil {
@@ -348,6 +348,9 @@ func (e Engine) restoreTransaction(path string, j *transactionJournal, dir strin
 	}
 	if err := e.CLI.verifyProbes(live.server, live.oldProbes); err != nil {
 		return fmt.Errorf("verify probes rollback: %w", err)
+	}
+	if err := e.CLI.syncClients(live.server, live.clients, true, false); err != nil {
+		return fmt.Errorf("restore clients: %w", err)
 	}
 	_, info, err := j.disk(path)
 	if err != nil {

@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// Only additions to existing, otherwise identical listeners are eligible.
+// Only membership changes on otherwise identical listeners are eligible.
 // Compare the same account representation that HandlerService returns.
 type account struct {
 	Type                                         string `json:"_TypedMessage_"`
@@ -87,15 +87,7 @@ func optional(s string) int {
 	}
 	return 0
 }
-func subset(a, b accounts) bool {
-	for k, v := range a {
-		if w, ok := b[k]; !ok || !reflect.DeepEqual(v, w) {
-			return false
-		}
-	}
-	return true
-}
-func additions(old, next map[string]any) ([]clientDelta, bool) {
+func clientChanges(old, next map[string]any) ([]clientDelta, bool) {
 	a, _, err := splitProbes(old)
 	if err != nil {
 		return nil, false
@@ -132,7 +124,7 @@ func additions(old, next map[string]any) ([]clientDelta, bool) {
 			return nil, false
 		}
 		ru, ok := r[field].([]any)
-		if !ok || len(ru) <= len(lu) {
+		if !ok {
 			return nil, false
 		}
 		settings := maps.Clone(r)
@@ -147,8 +139,18 @@ func additions(old, next map[string]any) ([]clientDelta, bool) {
 			return nil, false
 		}
 		after, ok := parseUsers(ru, field)
-		if !ok || !subset(before, after) {
+		if !ok {
 			return nil, false
+		}
+		// Renames are not a deletion followed by an addition.
+		owners := map[string]string{}
+		for email, user := range before {
+			owners[strings.ToLower(user.ID+user.PublicKey)] = email
+		}
+		for email, user := range after {
+			if oldEmail, exists := owners[strings.ToLower(user.ID+user.PublicKey)]; exists && oldEmail != email {
+				return nil, false
+			}
 		}
 		// Even a field not exposed by the API must not change on an existing user.
 		previous := map[string]any{}
@@ -160,7 +162,9 @@ func additions(old, next map[string]any) ([]clientDelta, bool) {
 				return nil, false
 			}
 		}
-		changes = append(changes, clientDelta{tag, before, after})
+		if !reflect.DeepEqual(before, after) {
+			changes = append(changes, clientDelta{tag, before, after})
+		}
 	}
 	return changes, true
 }
@@ -185,8 +189,27 @@ func (x XrayCLI) liveAccounts(server, tag string) (accounts, error) {
 	return out, nil
 }
 
-// Check the entire affected listener. A foreign account or changed key must
-// never be overwritten, including during crash recovery.
+// Only accounts unique to one snapshot may be missing during recovery.
+func (d clientDelta) accepts(live accounts) bool {
+	for email, actual := range live {
+		want, ok := d.before[email]
+		if !ok {
+			want, ok = d.after[email]
+		}
+		if !ok || !reflect.DeepEqual(actual, want) {
+			return false
+		}
+	}
+	for email := range d.before {
+		if _, shared := d.after[email]; shared {
+			if _, ok := live[email]; !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (x XrayCLI) clientState(server string, ds []clientDelta) (before, after bool, err error) {
 	before, after = true, true
 	for _, d := range ds {
@@ -194,35 +217,51 @@ func (x XrayCLI) clientState(server string, ds []clientDelta) (before, after boo
 		if e != nil {
 			return false, false, e
 		}
-		if !subset(d.before, live) || !subset(live, d.after) {
+		if !d.accepts(live) {
 			return false, false, fmt.Errorf("состав клиентов %s отличается от ожидаемого", d.tag)
 		}
-		before = before && len(live) == len(d.before)
-		after = after && len(live) == len(d.after)
+		before = before && reflect.DeepEqual(live, d.before)
+		after = after && reflect.DeepEqual(live, d.after)
 	}
 	return
 }
-func (x XrayCLI) syncClients(server string, ds []clientDelta, rollback bool) error {
+
+// Revoke before changing routes, grant only after routes verify. Reverse
+// the snapshots during rollback, preserving the same operation order.
+func (x XrayCLI) syncClients(server string, ds []clientDelta, rollback, revoke bool) error {
 	for _, d := range ds {
+		from, to := d.before, d.after
+		if rollback {
+			from, to = to, from
+		}
+		if !revoke {
+			from, to = to, from
+		}
+		if len(from) == 0 {
+			continue
+		}
 		live, err := x.liveAccounts(server, d.tag)
 		if err != nil {
 			return err
 		}
-		if !subset(d.before, live) || !subset(live, d.after) {
+		if !d.accepts(live) {
 			return errors.New("неожиданное изменение клиентов Xray")
 		}
-		for email, a := range d.after {
-			if _, old := d.before[email]; old {
+		for email, a := range from {
+			if _, shared := to[email]; shared {
 				continue
 			}
 			_, exists := live[email]
-			if exists != rollback {
+			if exists != revoke {
 				continue
 			}
-			if err := x.alterUser(server, d.tag, email, a, rollback); err != nil {
+			if err := x.alterUser(server, d.tag, email, a, revoke); err != nil {
 				return fmt.Errorf("изменение клиентов %s: %w", d.tag, err)
 			}
 		}
+	}
+	if revoke {
+		return nil
 	}
 	before, after, err := x.clientState(server, ds)
 	if err != nil {

@@ -871,11 +871,6 @@ func TestE2EXrayLiveClientAddition(t *testing.T) {
 		f.requirePath(t, k, "B", true)
 	}
 	f.requirePath(t, "c1-wg", "A", false)
-	close(f.releaseStream)
-	if s, err := r.ReadString('\n'); err != nil || s != "A:end\n" {
-		t.Fatal(s, err)
-	}
-	f.entry.requireAlive(t, pid)
 	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, candidate) {
 		t.Fatal("wrong installed config")
 	}
@@ -885,5 +880,45 @@ func TestE2EXrayLiveClientAddition(t *testing.T) {
 	if c, err := e.Apply(path, candidate); err != nil || c != xrayroute.Unchanged {
 		t.Fatal("retry", c, err)
 	}
-	t.Logf("PID %d unchanged; existing VLESS stream survived, WG A; new VLESS and WG B", pid)
+	removed, added = 0, 0
+	e.CLI.BeforeAlter = func(tag, email string, remove bool) error {
+		if !remove {
+			added++
+			return nil
+		}
+		if removed > 0 {
+			return fmt.Errorf("second removal rejected")
+		}
+		removed++
+		return nil
+	}
+	if _, err = e.Apply(path, before); err == nil || !strings.Contains(err.Error(), "second removal rejected") || strings.Contains(err.Error(), "ROLLBACK FAILED") || added != 1 {
+		t.Fatalf("removal rollback: %v, restored %d", err, added)
+	}
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, candidate) {
+		t.Fatal("partial removal on disk")
+	}
+	for _, k := range []string{"c2-vless", "c2-wg"} {
+		f.requirePath(t, k, "B", true)
+	}
+	e.CLI.BeforeAlter = nil
+	if _, err = e.Apply(path, before); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"c2-vless", "c2-wg"} {
+		if got, err := f.fetch(k, 1200*time.Millisecond); err == nil {
+			t.Fatalf("%s still has access: %s", k, got)
+		}
+		t.Logf("%s: fresh connection denied", k)
+	}
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, before) {
+		t.Fatal("removal not persisted")
+	}
+	f.requirePath(t, "c1-wg", "A", false)
+	close(f.releaseStream)
+	if s, err := r.ReadString('\n'); err != nil || s != "A:end\n" {
+		t.Fatal(s, err)
+	}
+	f.entry.requireAlive(t, pid)
+	t.Logf("PID %d unchanged; first stream survived addition, removal and both rollbacks", pid)
 }

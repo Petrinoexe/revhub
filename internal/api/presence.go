@@ -13,11 +13,15 @@ import (
 
 type presenceCache struct {
 	sync.Mutex
-	until  time.Time
-	sample presence.Sample
+	started time.Time
+	sample  presence.Sample
 }
 
-// Collect at most once per 10 s across all open panels; never call Remote.
+func (c *presenceCache) fresh(now, applied time.Time) bool {
+	return !c.started.IsZero() && !c.started.Before(applied) && now.Before(c.started.Add(10*time.Second))
+}
+
+// Reuse a sample across tabs for 10 s, but never across a completed apply.
 func (s *Server) localPresence() presence.Sample {
 	if s.Bin == "" || s.Apply == nil || s.Apply.Method == "off" || s.LocalNode == "" {
 		return presence.Sample{}
@@ -25,7 +29,8 @@ func (s *Server) localPresence() presence.Sample {
 	c := &s.presenceCache
 	c.Lock()
 	defer c.Unlock()
-	if time.Now().Before(c.until) {
+	started := time.Now()
+	if c.fresh(started, s.Apply.Last().FinishedAt) {
 		return c.sample
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -42,7 +47,7 @@ func (s *Server) localPresence() presence.Sample {
 		next = presence.Sample{}
 	}
 	c.sample = next
-	c.until = time.Now().Add(10 * time.Second)
+	c.started = started
 	return next
 }
 func (s *Server) getPresence(w http.ResponseWriter, r *http.Request) {

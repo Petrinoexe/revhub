@@ -97,8 +97,8 @@ func applyLocalRoutingChange(candidatePath, configPath, xrayBin, stateDir string
 		}
 		return "Xray unchanged; no restart", change, nil
 	}
-	if change == xrayroute.ClientsAdded {
-		return "Клиенты добавлены без перезапуска Xray", change, nil
+	if change == xrayroute.ClientsChanged {
+		return "Список клиентов обновлён без перезапуска Xray", change, nil
 	}
 	return "Xray routing/service probes hot-applied and verified; no restart", change, nil
 }

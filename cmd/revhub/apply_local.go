@@ -126,9 +126,9 @@ func cmdApplyLocal(args []string) {
 	if *routesOnly {
 		return
 	}
-	// For a client-only addition there is nothing for apply.sh to do. Compare
+	// For a client-only change there is nothing for apply.sh to do. Compare
 	// the rendered bundle against actual WG/DNS files before skipping that stage.
-	if change == xrayroute.ClientsAdded && !*allowRestart {
+	if change == xrayroute.ClientsChanged && !*allowRestart {
 		changed, checkErr := nodeNetworkArtifactsChanged(files, dir, "")
 		if checkErr != nil {
 			log.Fatalf("проверка сетевых файлов: %v", checkErr)

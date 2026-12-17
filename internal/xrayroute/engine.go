@@ -111,9 +111,9 @@ func (e Engine) ApplyLocked(path string, candidate []byte) (Change, error) {
 		return change, nil
 	}
 	var ds []clientDelta
-	if change == ClientsAdded {
+	if change == ClientsChanged {
 		var ok bool
-		ds, ok = additions(old, next)
+		ds, ok = clientChanges(old, next)
 		if !ok || len(ds) == 0 {
 			return change, ErrCoreChanged
 		}
@@ -148,6 +148,9 @@ func (e Engine) ApplyLocked(path string, candidate []byte) (Change, error) {
 		}
 		return change, fmt.Errorf("%w (previous live rules and config restored)", cause)
 	}
+	if err := e.CLI.syncClients(server, ds, false, true); err != nil {
+		return rollback(err)
+	}
 	if err := e.CLI.syncProbes(server, dir, oldProbes, nextProbes); err != nil {
 		return rollback(err)
 	}
@@ -168,7 +171,7 @@ func (e Engine) ApplyLocked(path string, candidate []byte) (Change, error) {
 	if err := e.CLI.verifyProbes(server, nextProbes); err != nil {
 		return rollback(err)
 	}
-	if err := e.CLI.syncClients(server, ds, false); err != nil {
+	if err := e.CLI.syncClients(server, ds, false, false); err != nil {
 		return rollback(err)
 	}
 	if _, _, err := journal.disk(path); err != nil {
