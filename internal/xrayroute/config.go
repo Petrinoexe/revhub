@@ -15,6 +15,7 @@ type Change int
 const (
 	Unchanged Change = iota
 	RoutingOnly
+	ClientsAdded
 	CoreChanged
 )
 
@@ -63,7 +64,7 @@ func decode(b []byte) (map[string]any, error) {
 	return c, nil
 }
 
-// Classify compares JSON values rather than whitespace. Only routing.rules is
+// Classify compares JSON values rather than whitespace. Apart from client additions and probes only routing.rules is
 // reloadable: domainStrategy and other routing options belong to the core.
 func Classify(previous, candidate []byte) (Change, error) {
 	old, err := decode(previous)
@@ -89,6 +90,14 @@ func Classify(previous, candidate []byte) (Change, error) {
 	}
 	if reflect.DeepEqual(old, next) {
 		return RoutingOnly, nil
+	}
+	changes, ok := additions(old, next)
+	if ok && len(changes) > 0 {
+		delete(old, "inbounds")
+		delete(next, "inbounds")
+		if reflect.DeepEqual(old, next) {
+			return ClientsAdded, nil
+		}
 	}
 	return CoreChanged, nil
 }

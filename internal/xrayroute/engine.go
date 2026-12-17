@@ -110,6 +110,21 @@ func (e Engine) ApplyLocked(path string, candidate []byte) (Change, error) {
 	if change == Unchanged {
 		return change, nil
 	}
+	var ds []clientDelta
+	if change == ClientsAdded {
+		var ok bool
+		ds, ok = additions(old, next)
+		if !ok || len(ds) == 0 {
+			return change, ErrCoreChanged
+		}
+		before, _, err := e.CLI.clientState(server, ds)
+		if err != nil {
+			return change, err
+		}
+		if !before {
+			return change, errors.New("список клиентов Xray уже изменён")
+		}
+	}
 	backup := e.BackupPath
 	if backup == "" {
 		backup = path + ".last-good"
@@ -151,6 +166,9 @@ func (e Engine) ApplyLocked(path string, candidate []byte) (Change, error) {
 		return rollback(err)
 	}
 	if err := e.CLI.verifyProbes(server, nextProbes); err != nil {
+		return rollback(err)
+	}
+	if err := e.CLI.syncClients(server, ds, false); err != nil {
 		return rollback(err)
 	}
 	if _, _, err := journal.disk(path); err != nil {

@@ -12,12 +12,13 @@ import (
 	"time"
 )
 
-// XrayCLI uses the installed core's own API client, not a second gRPC stack.
+// XrayCLI uses the installed CLI for reads and a loopback RPC for live client changes.
 // Run is a unit-test seam; nil always executes the real binary.
 type XrayCLI struct {
-	Binary  string
-	Timeout time.Duration
-	Run     func(args ...string) ([]byte, error)
+	BeforeAlter func(tag, email string, remove bool) error // test seam for HandlerService
+	Binary      string
+	Timeout     time.Duration
+	Run         func(args ...string) ([]byte, error)
 }
 
 func (x XrayCLI) run(args ...string) ([]byte, error) {

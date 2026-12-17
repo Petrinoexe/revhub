@@ -63,34 +63,42 @@ func inspectRoutingLocked(engine xrayroute.Engine, candidate []byte, configPath 
 }
 
 func applyLocalRouting(candidatePath, configPath, xrayBin, stateDir string, routesOnly bool, options ...localRoutingPolicy) (string, error) {
+	text, _, err := applyLocalRoutingChange(candidatePath, configPath, xrayBin, stateDir, routesOnly, options...)
+	return text, err
+}
+
+func applyLocalRoutingChange(candidatePath, configPath, xrayBin, stateDir string, routesOnly bool, options ...localRoutingPolicy) (string, xrayroute.Change, error) {
 	policy := localRoutingPolicy{}
 	if len(options) > 0 {
 		policy = options[0]
 	}
 	candidate, err := os.ReadFile(candidatePath)
 	if err != nil {
-		return "", err
+		return "", xrayroute.CoreChanged, err
 	}
 	engine := xrayroute.Engine{CLI: xrayroute.XrayCLI{Binary: xrayBin}, BackupPath: configPath + ".revhub-last-good"}
 	change, previous, _, err := inspectRoutingLocked(engine, candidate, configPath, routesOnly, policy)
 	if err != nil {
-		return "", err
+		return "", change, err
 	}
 	if change == xrayroute.CoreChanged {
-		return "", nil
+		return "", change, nil
 	}
 	// Local unchanged ordinary mode still runs its trusted freshly-rendered script.
 	// Strict hot mode always verifies runtime, including identical disk configs.
 	if change != xrayroute.Unchanged || routesOnly {
 		if _, err := engine.ApplyLocked(configPath, candidate); err != nil {
-			return "", err
+			return "", change, err
 		}
 	}
 	if change == xrayroute.Unchanged {
 		if err := os.WriteFile(candidatePath, previous, 0600); err != nil {
-			return "", err
+			return "", change, err
 		}
-		return "Xray unchanged; no restart", nil
+		return "Xray unchanged; no restart", change, nil
 	}
-	return "Xray routing/service probes hot-applied and verified; no restart", nil
+	if change == xrayroute.ClientsAdded {
+		return "Клиенты добавлены без перезапуска Xray", change, nil
+	}
+	return "Xray routing/service probes hot-applied and verified; no restart", change, nil
 }

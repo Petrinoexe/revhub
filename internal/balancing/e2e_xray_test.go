@@ -436,6 +436,9 @@ func newRelayFixture(t *testing.T, bin string) *relayFixture {
 }
 
 func newRelayFixtureMode(t *testing.T, bin string, legacy bool) *relayFixture {
+	return newRelayFixtureInitial(t, bin, legacy, false)
+}
+func newRelayFixtureInitial(t *testing.T, bin string, legacy, oneClient bool) *relayFixture {
 	t.Helper()
 	f := &relayFixture{bin: bin, dir: t.TempDir(), remap: map[string]map[string]int{}, origins: map[string]*httptest.Server{}, exits: map[string]*relayXray{}, socks: map[string]int{}, releaseStream: make(chan struct{}), ports: map[int]bool{}}
 	// Cleanup ordering stops Xray clients before shutting down origins. Cancel
@@ -521,7 +524,13 @@ func newRelayFixtureMode(t *testing.T, bin string, legacy bool) *relayFixture {
 		path := f.write(t, node+".json", data)
 		f.exits[label] = startRelayXray(t, bin, path, f.remap[node]["api"])
 	}
+	if oneClient {
+		f.st.Clients[1].Enabled = false
+	}
 	data, err := f.render("entry")
+	if oneClient {
+		f.st.Clients[1].Enabled = true
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -802,4 +811,79 @@ func (p *relayXray) requireAlive(t *testing.T, wantPID int) {
 	if p.cmd.Process.Pid != wantPID {
 		t.Fatal("entry PID changed")
 	}
+}
+func TestE2EXrayLiveClientAddition(t *testing.T) {
+	if os.Getenv("REVHUB_XRAY_E2E") != "1" {
+		t.Skip("requires real Xray")
+	}
+	bin, err := exec.LookPath("xray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newRelayFixtureInitial(t, bin, false, true)
+	pid := f.entry.cmd.Process.Pid
+	path := filepath.Join(f.dir, "entry.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := f.render("entry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.requirePath(t, "c1-wg", "A", true)
+	resp, err := f.httpClient("c1-vless", 30*time.Second).Get(f.target + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	r := bufio.NewReader(resp.Body)
+	if s, err := r.ReadString('\n'); err != nil || s != "A:begin\n" {
+		t.Fatal(s, err)
+	}
+	e := xrayroute.Engine{CLI: xrayroute.XrayCLI{Binary: bin}}
+	// Force a failure after at least one real API insertion. Undo the first
+	// account before retrying, without tearing down the established stream.
+	var added, removed int
+	e.CLI.BeforeAlter = func(tag, email string, remove bool) error {
+		if remove {
+			removed++
+			return nil
+		}
+		if added > 0 {
+			return fmt.Errorf("second insertion rejected")
+		}
+		added++
+		return nil
+	}
+	if _, err = e.Apply(path, candidate); err == nil || !strings.Contains(err.Error(), "second insertion rejected") || strings.Contains(err.Error(), "ROLLBACK FAILED") || removed != 1 {
+		t.Fatalf("rollback: %v, removals %d", err, removed)
+	}
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, before) {
+		t.Fatal("partial apply leaked to disk")
+	}
+	t.Log("second insertion failed: previous accounts and config restored")
+	e.CLI.BeforeAlter = nil
+	if _, err = e.Apply(path, candidate); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"c2-vless", "c2-wg"} {
+		f.requirePath(t, k, "B", true)
+	}
+	f.requirePath(t, "c1-wg", "A", false)
+	close(f.releaseStream)
+	if s, err := r.ReadString('\n'); err != nil || s != "A:end\n" {
+		t.Fatal(s, err)
+	}
+	f.entry.requireAlive(t, pid)
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, candidate) {
+		t.Fatal("wrong installed config")
+	}
+	if b, err := os.ReadFile(path + ".last-good"); err != nil || !bytes.Equal(b, before) {
+		t.Fatal("wrong backup")
+	}
+	if c, err := e.Apply(path, candidate); err != nil || c != xrayroute.Unchanged {
+		t.Fatal("retry", c, err)
+	}
+	t.Logf("PID %d unchanged; existing VLESS stream survived, WG A; new VLESS and WG B", pid)
 }

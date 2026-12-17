@@ -117,7 +117,8 @@ func cmdApplyLocal(args []string) {
 			policy.ProtectCore = true
 		}
 	}
-	if text, err := applyLocalRouting(filepath.Join(dir, "xray.json"), configPath, xrayBin, filepath.Dir(*statePath), *routesOnly, policy); err != nil {
+	text, change, err := applyLocalRoutingChange(filepath.Join(dir, "xray.json"), configPath, xrayBin, filepath.Dir(*statePath), *routesOnly, policy)
+	if err != nil {
 		log.Fatalf("routing apply: %v", err)
 	} else if text != "" {
 		fmt.Println(text)
@@ -125,8 +126,19 @@ func cmdApplyLocal(args []string) {
 	if *routesOnly {
 		return
 	}
+	// For a client-only addition there is nothing for apply.sh to do. Compare
+	// the rendered bundle against actual WG/DNS files before skipping that stage.
+	if change == xrayroute.ClientsAdded && !*allowRestart {
+		changed, checkErr := nodeNetworkArtifactsChanged(files, dir, "")
+		if checkErr != nil {
+			log.Fatalf("проверка сетевых файлов: %v", checkErr)
+		}
+		if !changed {
+			return
+		}
+	}
 	out, runErr := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	text = strings.TrimSpace(string(out))
 	if text != "" {
 		fmt.Println(text)
 	}

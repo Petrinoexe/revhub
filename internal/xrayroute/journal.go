@@ -107,7 +107,7 @@ func (j *transactionJournal) validate(path string) error {
 		return fmt.Errorf("unrecognized routing journal phase")
 	}
 	change, err := Classify(j.Previous, j.Candidate)
-	if err != nil || change != RoutingOnly {
+	if err != nil || (change != RoutingOnly && change != ClientsAdded) {
 		return fmt.Errorf("routing journal does not describe a supported hot-only delta")
 	}
 	for _, data := range [][]byte{j.Previous, j.Candidate} {
@@ -248,6 +248,8 @@ func (j *transactionJournal) disk(path string) ([]byte, os.FileInfo, error) {
 }
 
 type transactionLive struct {
+	additions                        []clientDelta
+	clientsReady                     bool
 	server                           string
 	previous, next                   map[string]any
 	oldProbes, newProbes, liveProbes map[string]map[string]any
@@ -265,6 +267,11 @@ func (e Engine) knownTransaction(path string, j *transactionJournal) (transactio
 	_, live.newProbes, _ = splitProbes(live.next)
 	var err error
 	live.server, err = apiAddress(live.previous)
+	if err != nil {
+		return live, err
+	}
+	live.additions, _ = additions(live.previous, live.next)
+	_, live.clientsReady, err = e.CLI.clientState(live.server, live.additions)
 	if err != nil {
 		return live, err
 	}
@@ -327,6 +334,9 @@ func (e Engine) restoreTransaction(path string, j *transactionJournal, dir strin
 	if err := writeJournal(path, j); err != nil {
 		return err
 	}
+	if err := e.CLI.syncClients(live.server, live.additions, true); err != nil {
+		return fmt.Errorf("client rollback: %w", err)
+	}
 	if err := e.CLI.syncProbes(live.server, dir, live.liveProbes, live.oldProbes); err != nil {
 		return fmt.Errorf("probes rollback: %w", err)
 	}
@@ -378,7 +388,7 @@ func (e Engine) recoverTransaction(path string) error {
 	if err := e.CLI.validate(candidate); err != nil {
 		return fmt.Errorf("journal candidate validation: %w", err)
 	}
-	candidateLive := live.newRules && reflect.DeepEqual(live.liveProbes, live.newProbes)
+	candidateLive := live.clientsReady && j.Phase != "rollback" && live.newRules && reflect.DeepEqual(live.liveProbes, live.newProbes)
 	// lsrules exposes tag/target metadata, not predicates. If those snapshots
 	// coincide but predicates differ, an unacknowledged replace is ambiguous:
 	// restore known previous rather than falsely assume the new predicates ran.

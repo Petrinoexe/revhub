@@ -746,6 +746,10 @@ function renderApplyBar(){
   else if(APPLY.reason && APPLY.finished_at){ el.textContent = 'Нет изменений для применения'; el.className = 'pill'; }
   else { el.textContent = ''; el.className = 'pill'; }
 }
+function applyMessage(n){
+  if([n.err,n.output].some(s=>s?.includes('core configuration changed'))) return 'Сохранено, но не применено';
+  return n.err;
+}
 function applyText(){
   if(!APPLY) return '';
   const L = [];
@@ -753,8 +757,8 @@ function applyText(){
   if(APPLY.finished_at) L.push('закончено: ' + APPLY.finished_at.replace('T',' ').slice(0,19) + 'Z');
   for(const n of APPLY.nodes||[]){
     const mark = n.skipped ? '·' : (n.ok ? '✓' : '✗');
-    L.push(`${mark} ${n.name || n.node_id}${n.local?' (эта машина)':''}${n.err?' — '+n.err:''}`);
-    if(n.output) L.push(indent(n.output));
+    L.push(`${mark} ${n.name || n.node_id}${n.local?' (эта машина)':''}${n.err?' — '+applyMessage(n):''}`);
+    if(n.output && applyMessage(n)===n.err) L.push(indent(n.output));
   }
   for(const w of APPLY.warnings||[]) L.push('⚠ ' + w);
   return L.join('\n');
@@ -801,7 +805,7 @@ async function pollApply(){
   const bad = ((APPLY&&APPLY.nodes)||[]).filter(n=>!n.ok && !n.skipped);
   const skipped = ((APPLY&&APPLY.nodes)||[]).filter(n=>n.skipped).length;
   if(bad.length){
-    toast('применено не всё:\n' + bad.map(n=>`${n.name||n.node_id}: ${n.err}`).join('\n'), true);
+    toast('применено не всё:\n' + bad.map(n=>`${n.name||n.node_id}: ${applyMessage(n)}`).join('\n'), true);
   } else if(skipped && skipped===APPLY.nodes.length){
     toast('Применение пропущено');
   } else if(skipped){
